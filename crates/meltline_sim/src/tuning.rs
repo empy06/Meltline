@@ -48,6 +48,9 @@ pub struct Tuning {
     pub medevac_from: u32,
     pub soldiers_per_pallet: f32,
     pub withdraw_distance: f32,
+    /// Morale a company gains when a request is answered, and how long that takes to fade.
+    pub relief_morale: f32,
+    pub relief_seconds: f32,
 
     /// Seconds each hop takes, shortest and longest. Up: company to battalion, battalion to the board.
     pub battalion_delay: (f32, f32),
@@ -64,6 +67,20 @@ pub struct Tuning {
     pub seats_per_flight: u32,
     /// How close troops must be to a drop or a landing to use it.
     pub pickup_radius: f32,
+
+    /// Fire at the player's aircraft: shots per second from each rifleman in range, aim error, and damage out of 100.
+    pub air_rifle_rate: f32,
+    pub air_spread: f32,
+    pub air_bullet_damage: f32,
+    pub missile_range: f32,
+    pub missile_speed: f32,
+    /// Radians per second.
+    pub missile_turn: f32,
+    pub missile_damage: f32,
+    /// Seconds between launches, shortest and longest.
+    pub missile_gap: (f32, f32),
+    /// Chance that one decoy fools one missile. Each drop releases four.
+    pub decoy_chance: f32,
 }
 
 impl Default for Tuning {
@@ -101,6 +118,8 @@ impl Default for Tuning {
             medevac_from: 5,
             soldiers_per_pallet: 20.0,
             withdraw_distance: 320.0,
+            relief_morale: 0.25,
+            relief_seconds: 480.0,
             battalion_delay: (20.0, 50.0),
             board_delay: (30.0, 80.0),
             company_delay: (15.0, 40.0),
@@ -111,6 +130,15 @@ impl Default for Tuning {
             pallets_per_flight: 5,
             seats_per_flight: 14,
             pickup_radius: 170.0,
+            air_rifle_rate: 0.09,
+            air_spread: 0.028,
+            air_bullet_damage: 0.7,
+            missile_range: 900.0,
+            missile_speed: 150.0,
+            missile_turn: 1.1,
+            missile_damage: 24.0,
+            missile_gap: (20.0, 40.0),
+            decoy_chance: 0.4,
         }
     }
 }

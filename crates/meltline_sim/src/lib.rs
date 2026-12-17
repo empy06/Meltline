@@ -3,6 +3,7 @@
 //! The game and the headless runner both call [`setup`] on a `World` and then run the [`SimTick`]
 //! schedule once per fixed tick. The same seed and the same command log give the same war.
 
+pub mod air;
 pub mod combat;
 pub mod flow;
 pub mod grid;
@@ -19,7 +20,8 @@ use std::time::Instant;
 use bevy_ecs::{prelude::*, schedule::ScheduleLabel};
 use glam::{Vec2, Vec3};
 
-use combat::{Bursts, Outbox, POOL, Projectile, ProjectilePool};
+use air::Aircraft;
+use combat::{Bursts, Outbox, POOL, Projectile, ProjectilePool, Shot, ShotKind};
 use flow::{CENTRE, FlowCache, FlowFields};
 use grid::{Grid, GridEntry};
 use hq::{Hq, Mailbox, SQUADS_PER_COMPANY, WarLog};
@@ -68,8 +70,18 @@ pub enum Command {
     AutoSupport { faction: u8, on: bool },
     /// "6 pallets delivered at this grid."
     DropSupplies { faction: u8, at: Vec2, pallets: u32, request: Option<u32> },
-    /// "4 wounded lifted." Takes whoever is near enough, up to the number of seats.
-    LiftWounded { faction: u8, at: Vec2, seats: u32, request: Option<u32> },
+    /// Wounded within the radius go aboard the player's aircraft, up to the number of seats.
+    LiftWounded { faction: u8, at: Vec2, seats: u32, radius: f32 },
+    /// "4 wounded lifted." Answers a MEDEVAC request.
+    ReportLifted { request: u32, count: u32 },
+    /// The player takes a request off the board, or puts it back.
+    Claim { request: u32, taken: bool },
+    /// Where the player's aircraft is, every tick it is on the battlefield.
+    Aircraft { faction: u8, pos: Vec3, vel: Vec3 },
+    /// It went down with this many wounded aboard.
+    AircraftLost { wounded: u32 },
+    Decoys,
+    DoorGun { from: Vec3, vel: Vec3 },
 }
 
 /// Commands stamped with the tick they apply on. Replaying the log with the same seed replays the war.
@@ -154,6 +166,8 @@ fn apply_commands(
     mut board: ResMut<RequestBoard>,
     mut mail: ResMut<Mailbox>,
     mut logistics: ResMut<Logistics>,
+    mut air: ResMut<Aircraft>,
+    mut war: ResMut<WarLog>,
 ) {
     while let Some(&(at, command)) = log.entries.get(log.next) {
         if at > tick.0 {
@@ -168,8 +182,22 @@ fn apply_commands(
             Command::DropSupplies { faction, at, pallets, request } => {
                 logistics.incoming.push(Delivery::Supplies { faction, at, pallets, request });
             }
-            Command::LiftWounded { faction, at, seats, request } => {
-                logistics.incoming.push(Delivery::Seats { faction, at, seats, request });
+            Command::LiftWounded { faction, at, seats, radius } => {
+                logistics.incoming.push(Delivery::Seats { faction, at, seats, radius, request: None });
+            }
+            Command::ReportLifted { request, count } => board.lifted(request, count, tick.0, &mut war),
+            Command::Claim { request, taken } => board.claim(request, taken),
+            Command::Aircraft { faction, pos, vel } => {
+                (air.active, air.faction, air.pos, air.vel) = (true, faction, pos, vel);
+            }
+            Command::AircraftLost { wounded } => {
+                air.active = false;
+                logistics.lost_aboard += wounded;
+            }
+            Command::Decoys => air.drop_decoys(tick.0),
+            Command::DoorGun { from, vel } => {
+                let faction = air.faction;
+                air.shots.push(Shot { from, vel, faction, kind: ShotKind::Bullet, ttl: 1.6 });
             }
         }
         log.next += 1;
@@ -335,6 +363,7 @@ pub fn setup(world: &mut World, config: SimConfig, tuning: Tuning) {
     world.init_resource::<RequestBoard>();
     world.init_resource::<Logistics>();
     world.init_resource::<AutoSupport>();
+    world.init_resource::<Aircraft>();
     world.insert_resource(battle);
     world.insert_resource(board);
     world.insert_resource(config);
@@ -363,7 +392,7 @@ pub fn setup(world: &mut World, config: SimConfig, tuning: Tuning) {
             (squads::command, lap).chain(),
             (units::think, lap).chain(),
             (units::steer, lap).chain(),
-            (units::shoot, combat::launch, lap).chain(),
+            (units::shoot, air::air_defence, combat::launch, lap).chain(),
             (combat::fly, lap).chain(),
             (combat::resolve, lap).chain(),
             (units::wound, lap, advance_tick).chain(),
@@ -416,6 +445,7 @@ pub fn world_hash(world: &mut World) -> u64 {
             eat(f.to_bits());
         }
     }
+    eat(world.resource::<Aircraft>().struck.to_bits());
     for r in &world.resource::<RequestBoard>().all {
         eat(r.state as u32);
         eat(r.written);

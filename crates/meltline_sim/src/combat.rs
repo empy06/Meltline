@@ -3,7 +3,7 @@
 use bevy_ecs::prelude::*;
 use glam::{Vec2, Vec3};
 
-use crate::{Battle, SimConfig, TICK_DT, Tick, rng::UnitRng, terrain::Terrain, tuning::Tuning};
+use crate::{Battle, SimConfig, TICK_DT, Tick, air::{AIRCRAFT_RADIUS, Aircraft}, rng::UnitRng, terrain::Terrain, tuning::Tuning};
 
 pub const GRAVITY: f32 = 9.81;
 pub const POOL: usize = 16_384;
@@ -12,6 +12,8 @@ pub const POOL: usize = 16_384;
 pub enum ShotKind {
     Bullet,
     Shell,
+    /// Chases the player's aircraft, or a decoy.
+    Missile,
 }
 
 #[derive(Clone, Copy)]
@@ -31,6 +33,7 @@ pub struct Outbox(pub Option<Shot>);
 struct Hit {
     at: Vec3,
     target: Option<u32>,
+    air: bool,
 }
 
 /// A pool slot. Entities are spawned once and reused, so firing never allocates or changes archetypes.
@@ -43,6 +46,8 @@ pub struct Projectile {
     pub faction: u8,
     pub kind: ShotKind,
     ttl: f32,
+    /// Counts rounds fired since the war began.
+    serial: u32,
     hit: Option<Hit>,
     near: [u32; 4],
     near_count: u8,
@@ -58,6 +63,7 @@ impl Projectile {
             faction: 0,
             kind: ShotKind::Bullet,
             ttl: 0.0,
+            serial: 0,
             hit: None,
             near: [0; 4],
             near_count: 0,
@@ -79,8 +85,8 @@ pub struct ProjectilePool {
 pub struct Bursts(pub Vec<Vec3>);
 
 /// Moves rounds from unit outboxes into the pool, in unit-id order.
-pub fn launch(mut pool: ResMut<ProjectilePool>, outboxes: Query<&Outbox>, mut rounds: Query<&mut Projectile>) {
-    for shot in outboxes.iter().filter_map(|o| o.0) {
+pub fn launch(mut pool: ResMut<ProjectilePool>, outboxes: Query<&Outbox>, mut air: ResMut<Aircraft>, mut rounds: Query<&mut Projectile>) {
+    for shot in outboxes.iter().filter_map(|o| o.0).chain(air.shots.drain(..)) {
         let Some(slot) = pool.free.pop() else {
             pool.starved += 1;
             continue;
@@ -95,6 +101,7 @@ pub fn launch(mut pool: ResMut<ProjectilePool>, outboxes: Query<&Outbox>, mut ro
                 faction: shot.faction,
                 kind: shot.kind,
                 ttl: shot.ttl,
+                serial: pool.fired as u32,
                 ..Projectile::empty()
             };
         }
@@ -102,13 +109,31 @@ pub fn launch(mut pool: ResMut<ProjectilePool>, outboxes: Query<&Outbox>, mut ro
 }
 
 /// Flies every live round one tick and finds the first thing it touches. Writes only to the round itself.
-pub fn fly(battle: Res<Battle>, terrain: Res<Terrain>, mut rounds: Query<&mut Projectile>) {
+pub fn fly(
+    battle: Res<Battle>,
+    terrain: Res<Terrain>,
+    tuning: Res<Tuning>,
+    air: Res<Aircraft>,
+    mut rounds: Query<&mut Projectile>,
+) {
     rounds.par_iter_mut().for_each(|mut p| {
         if !p.live {
             return;
         }
         let a = p.pos;
-        p.vel.y -= GRAVITY * TICK_DT;
+        let mut closing = false;
+        if p.kind == ShotKind::Missile {
+            if let Some((goal, real)) = air.lure(p.serial, a, tuning.decoy_chance) {
+                closing = real;
+                let speed = p.vel.length();
+                let (now, want) = (p.vel / speed, (goal - a).normalize_or(Vec3::Y));
+                let turn = tuning.missile_turn * TICK_DT;
+                let angle = now.angle_between(want);
+                p.vel = now.lerp(want, (turn / angle.max(0.001)).min(1.0)).normalize_or(now) * speed;
+            }
+        } else {
+            p.vel.y -= GRAVITY * TICK_DT;
+        }
         let b = a + p.vel * TICK_DT;
         p.prev = a;
         p.pos = b;
@@ -142,6 +167,15 @@ pub fn fly(battle: Res<Battle>, terrain: Res<Terrain>, mut rounds: Query<&mut Pr
             }
         });
 
+        // The aircraft. Missiles go off close by; bullets have to hit.
+        let struck = (air.active && air.faction == enemy && (p.kind != ShotKind::Missile || closing))
+            .then(|| {
+                let t = ((air.pos - a).dot(seg) / seg_len2).clamp(0.0, 1.0);
+                let r = AIRCRAFT_RADIUS + if p.kind == ShotKind::Missile { 4.0 } else { 0.0 };
+                ((a + seg * t).distance_squared(air.pos) < r * r).then_some(t)
+            })
+            .flatten();
+
         // Terrain, sampled about every 9 m for the fastest rounds.
         let ground = (1..=3).map(|k| k as f32 / 3.0).find_map(|t| {
             let q = a + seg * t;
@@ -150,11 +184,17 @@ pub fn fly(battle: Res<Battle>, terrain: Res<Terrain>, mut rounds: Query<&mut Pr
         p.near = near;
         p.near_count = near_count;
         p.hit = match (first, ground) {
-            (Some((t, id)), g) if g.is_none_or(|(tg, _)| t <= tg) => Some(Hit { at: a + seg * t, target: Some(id) }),
-            (_, Some((_, at))) => Some(Hit { at, target: None }),
-            _ if p.ttl <= 0.0 => Some(Hit { at: b, target: None }),
+            (Some((t, id)), g) if g.is_none_or(|(tg, _)| t <= tg) => Some(Hit { at: a + seg * t, target: Some(id), air: false }),
+            (_, Some((_, at))) => Some(Hit { at, target: None, air: false }),
+            _ if p.ttl <= 0.0 => Some(Hit { at: b, target: None, air: false }),
             _ => None,
         };
+        if let Some(t) = struck
+            && ground.is_none_or(|(tg, _)| t <= tg)
+            && first.is_none_or(|(tf, _)| t <= tf)
+        {
+            p.hit = Some(Hit { at: a + seg * t, target: None, air: true });
+        }
     });
 }
 
@@ -167,6 +207,7 @@ pub fn resolve(
     mut battle: ResMut<Battle>,
     mut pool: ResMut<ProjectilePool>,
     mut bursts: ResMut<Bursts>,
+    mut air: ResMut<Aircraft>,
     mut rounds: Query<&mut Projectile>,
 ) {
     bursts.0.clear();
@@ -183,6 +224,13 @@ pub fn resolve(
         let Some(hit) = p.hit.take() else { continue };
         p.live = false;
         pool.free.push(slot as u32);
+        if hit.air {
+            air.struck += match p.kind {
+                ShotKind::Bullet => tuning.air_bullet_damage,
+                ShotKind::Shell => 30.0,
+                ShotKind::Missile => tuning.missile_damage,
+            };
+        }
         if let Some(i) = hit.target {
             let i = i as usize;
             battle.damage[i] += match (p.kind, battle.kind[i].is_vehicle()) {
@@ -191,11 +239,11 @@ pub fn resolve(
                     let mut rng = UnitRng::new(config.seed ^ 0xC0_7E4, tick.0, slot as u32);
                     if rng.unit() < battle.cover[i] { 0.0 } else { tuning.rifle_damage }
                 }
-                (ShotKind::Shell, _) => tuning.shell_damage * 2.0,
+                (ShotKind::Shell | ShotKind::Missile, _) => tuning.shell_damage * 2.0,
             };
             battle.shock[i] += 0.25;
         }
-        if p.kind == ShotKind::Shell {
+        if p.kind != ShotKind::Bullet {
             bursts.0.push(hit.at);
             let r = tuning.shell_radius;
             let scare = r * 3.0;

@@ -1,13 +1,15 @@
 //! The Bevy game crate. It runs `meltline_sim` inside `FixedUpdate`, draws the close tier and shows the request board.
 //!
 //! `meltline [--infantry N] [--vehicles N] [--seed N] [--stress] [--auto-infantry] [--size WxH] [--vsync]
-//!           [--bench SECONDS] [--warmup SECONDS] [--out FILE.csv] [--shots DIR] [--skip MINUTES] [--shot FILE.png]`
+//!           [--bench SECONDS] [--warmup SECONDS] [--out FILE.csv] [--shots DIR] [--skip MINUTES] [--shot FILE.png] [--frames N] [--autopilot]`
 //!
 //! `--skip` plays the first minutes of the battle before the window opens. `--shot` saves one picture and quits.
 
 mod battlefield;
 mod bench;
 mod board;
+mod cockpit;
+mod flight;
 mod infantry;
 
 use bevy::{
@@ -104,7 +106,7 @@ fn main() {
     } else {
         app.add_plugins(FreeCameraPlugin).add_systems(PostStartup, free_camera).add_systems(Update, (hud, shoot_once));
         if !stress {
-            app.add_plugins(board::BoardPlugin);
+            app.add_plugins((board::BoardPlugin, cockpit::CockpitPlugin { autopilot: flag("--autopilot") }));
         }
     }
     app.run();
@@ -133,24 +135,31 @@ fn hud(
     mut text: Single<&mut Text, With<Hud>>,
     diagnostics: Res<bevy::diagnostic::DiagnosticsStore>,
     timings: Res<TickTimings>,
+    look: Option<Res<cockpit::Look>>,
     units: Query<&meltline_sim::units::UnitState>,
 ) {
     let fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
     let alive = units.iter().filter(|s| !s.is_down()).count();
+    let help = if look.is_some_and(|l| l.flying) {
+        "W/S forward, back   A/D turn   Q/E slide   Space/Ctrl up, down\nMouse look (click first, Esc to let go)   Left mouse door gun\nR drop a pod   X decoys   C free camera"
+    } else {
+        "WASD + E/Q to move the camera, Shift to go faster, hold left mouse to look   C back to the dropship"
+    };
     let tick = timings.micros.iter().sum::<f32>() / 1000.0;
-    text.0 = format!("{fps:.0} fps   sim tick {tick:.1} ms   {alive} units fit to fight\nWASD + E/Q to fly, Shift to go faster, hold left mouse to look");
+    text.0 = format!("{fps:.0} fps   sim tick {tick:.1} ms   {alive} units fit to fight\n{help}");
 }
 
 /// `--shot FILE.png`: waits for everything to load, saves the window and quits.
 fn shoot_once(mut commands: Commands, mut frames: Local<u32>, mut exit: MessageWriter<AppExit>) {
     let Some(path) = arg::<String>("--shot") else { return };
     *frames += 1;
-    if *frames == 180 {
+    let wait = arg("--frames").unwrap_or(180);
+    if *frames == wait {
         commands
             .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
             .observe(bevy::render::view::screenshot::save_to_disk(path));
     }
-    if *frames == 300 {
+    if *frames == wait + 120 {
         exit.write(AppExit::Success);
     }
 }

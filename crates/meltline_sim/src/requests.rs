@@ -70,10 +70,19 @@ pub struct Request {
     pub written: u32,
     /// The last thing the company sent about this, which may still be on its way.
     sent: (u32, Report),
+    /// The player has taken it, so AI pilots leave it alone.
+    pub by_player: bool,
     evacuated_before: u32,
     pub on_board: Option<u32>,
     pub closed: Option<u32>,
     pub state: RequestState,
+}
+
+impl Request {
+    /// Can still be corrected or closed. Once an AI flight has left, it goes where it was told.
+    pub fn in_hand(&self) -> bool {
+        self.state != RequestState::Assigned || self.by_player
+    }
 }
 
 #[derive(Resource, Default)]
@@ -104,7 +113,7 @@ impl RequestBoard {
         if let Some(r) = self.all.iter_mut().rev().find(|r| r.company == company && r.kind == kind && r.state.is_live()) {
             let (when, last) = r.sent;
             let changed = report.urgency - last.urgency > 0.2 || report.at.distance(last.at) > 100.0;
-            if changed && tick - when > ticks(60.0) && r.state != RequestState::Assigned {
+            if changed && tick - when > ticks(60.0) && r.in_hand() {
                 r.sent = (tick, report);
                 self.corrections.push((r.id, report));
             }
@@ -120,6 +129,7 @@ impl RequestBoard {
             report,
             written: tick,
             sent: (tick, report),
+            by_player: false,
             evacuated_before: evacuated,
             on_board: None,
             closed: None,
@@ -159,6 +169,26 @@ impl RequestBoard {
         total.saturating_sub(self.busy[faction as usize].iter().filter(|&&t| t > tick).count() as u32)
     }
 
+    /// The player takes a request, or gives it back.
+    pub fn claim(&mut self, id: u32, taken: bool) {
+        if let Some(r) = self.all.get_mut(id as usize) {
+            match r.state {
+                RequestState::Open if taken => (r.state, r.by_player) = (RequestState::Assigned, true),
+                RequestState::Assigned if !taken && r.by_player => (r.state, r.by_player) = (RequestState::Open, false),
+                _ => {}
+            }
+        }
+    }
+
+    /// The player reports how many wounded they took off.
+    pub fn lifted(&mut self, id: u32, count: u32, tick: u32, log: &mut WarLog) {
+        if let Some(r) = self.all.get_mut(id as usize).filter(|r| r.state.is_live() && count > 0) {
+            r.state = RequestState::Delivered;
+            r.closed = Some(tick);
+            log.0.push((tick, WarEvent::Delivered { id, amount: count }));
+        }
+    }
+
     /// Sends an AI pilot. Returns false if the request is not open or no pilot is free.
     pub fn dispatch(&mut self, id: u32, tick: u32, config: &SimConfig, tuning: &Tuning, mail: &mut Mailbox) -> bool {
         let Some(r) = self.all.get(id as usize).filter(|r| r.state == RequestState::Open) else { return false };
@@ -193,7 +223,7 @@ pub fn manage(
     if !tick.0.is_multiple_of(20) {
         return;
     }
-    for r in board.all.iter_mut().filter(|r| r.state.is_live() && r.state != RequestState::Assigned) {
+    for r in board.all.iter_mut().filter(|r| r.state.is_live() && r.in_hand()) {
         let s = &hq.companies[r.company as usize].now;
         let settled = match r.kind {
             RequestKind::Resupply => s.ammo > 0.75,
@@ -241,7 +271,7 @@ pub struct Cache {
 #[derive(Clone, Copy, Debug)]
 pub enum Delivery {
     Supplies { faction: u8, at: Vec2, pallets: u32, request: Option<u32> },
-    Seats { faction: u8, at: Vec2, seats: u32, request: Option<u32> },
+    Seats { faction: u8, at: Vec2, seats: u32, radius: f32, request: Option<u32> },
 }
 
 #[derive(Resource, Default)]
@@ -249,6 +279,10 @@ pub struct Logistics {
     pub incoming: Vec<Delivery>,
     pub caches: Vec<Cache>,
     pub evacuated: [u32; 2],
+    /// Wounded the player's aircraft has taken aboard since the war began.
+    pub boarded: u32,
+    /// Wounded who died when it went down.
+    pub lost_aboard: u32,
     pub loads_used: [f32; 2],
 }
 
@@ -269,7 +303,9 @@ pub fn supply(
             RequestKind::Resupply => {
                 Delivery::Supplies { faction, at, pallets: tuning.pallets_per_flight, request }
             }
-            RequestKind::Medevac => Delivery::Seats { faction, at, seats: tuning.seats_per_flight, request },
+            RequestKind::Medevac => {
+                Delivery::Seats { faction, at, seats: tuning.seats_per_flight, radius: tuning.pickup_radius, request }
+            },
         });
     }
     let mut settle = |request: Option<u32>, amount: u32| {
@@ -293,19 +329,22 @@ pub fn supply(
                 used: 0.0,
                 dropped: tick.0,
             }),
-            Delivery::Seats { faction, at, seats, request } => {
+            Delivery::Seats { faction, at, seats, radius, request } => {
                 let mut lifted = 0;
                 for (f, m, mut state, _, _) in &mut units {
                     if lifted == seats {
                         break;
                     }
-                    let near = Vec2::new(m.pos.x, m.pos.z).distance_squared(at) < reach2;
+                    let near = Vec2::new(m.pos.x, m.pos.z).distance_squared(at) < radius * radius;
                     if f.0 == faction && *state == UnitState::Wounded && near {
                         *state = UnitState::Evacuated;
                         lifted += 1;
                     }
                 }
                 logistics.evacuated[faction as usize] += lifted;
+                if request.is_none() {
+                    logistics.boarded += lifted;
+                }
                 settle(request, lifted);
             }
         }

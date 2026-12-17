@@ -16,8 +16,24 @@ cargo run --release -p meltline
 
 Or double-click `Play Meltline.bat`, which starts five minutes into the battle.
 
-WASD to move, E/Q up and down, Shift to go faster, hold the left mouse button to look around. The request board lists its own
-keys. `--skip 5` plays the first five minutes before the window opens, which is when requests start to pile up.
+You fly a dropship for Blue. Take a request from the board, load for it at base, then drop ammunition or land and pick up the
+wounded. `--skip 5` plays the first five minutes before the window opens, which is when requests start to pile up.
+
+| Keys | What they do |
+| --- | --- |
+| W / S, A / D, Q / E | Forward and back, turn, slide sideways |
+| Space / left Ctrl | Up and down |
+| Mouse | Look around, after clicking in the window. Esc lets the mouse go |
+| Left mouse | Door gun |
+| R, X | Drop an ammunition pod, release decoys |
+| Up / Down, Enter | Choose a request, take it or put it back |
+| B, F | Send an AI pilot to the chosen request, let AI pilots answer on their own |
+| 1, 2, 3, V | At base: supply, mixed or MEDEVAC load, full or half tank |
+| C | Free camera and back |
+| T, P | Speed up time, pause |
+
+A gamepad works too: left stick to fly, triggers for up and down, right stick to look, right bumper for the gun, A to drop a
+pod, B for decoys.
 
 ```powershell
 cargo run --release -p meltline_headless

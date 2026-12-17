@@ -305,7 +305,7 @@ pub fn deliver(
             }
             Message::Amended { id, report } => {
                 let r = &mut board.all[id as usize];
-                if matches!(r.state, RequestState::AtBattalion | RequestState::Open) {
+                if r.state.is_live() && r.in_hand() {
                     r.report = report;
                     log.0.push((tick.0, WarEvent::Amended { id }));
                 }
@@ -316,7 +316,13 @@ pub fn deliver(
 }
 
 /// Refreshes every company's view of itself, once a second, a twentieth of the companies at a time.
-pub fn assess(tick: Res<Tick>, battle: Res<Battle>, mut hq: ResMut<Hq>) {
+pub fn assess(
+    tick: Res<Tick>,
+    tuning: Res<Tuning>,
+    battle: Res<Battle>,
+    board: Res<RequestBoard>,
+    mut hq: ResMut<Hq>,
+) {
     for (i, c) in hq.companies.iter_mut().enumerate() {
         if c.wiped_out || !(tick.0 + i as u32).is_multiple_of(20) && tick.0 != 0 {
             continue;
@@ -366,7 +372,12 @@ pub fn assess(tick: Res<Tick>, battle: Res<Battle>, mut hq: ResMut<Hq>) {
         // Seeing your wounded left lying there costs more than the loss itself.
         let lying = s.wounded as f32 / unit_count.max(1) as f32;
         let losses = 1.0 - s.strength;
-        s.morale = (1.0 - 0.8 * losses - 0.8 * lying - 0.2 * s.shock - if s.ammo < 0.15 { 0.2 } else { 0.0 }).clamp(0.0, 1.0);
+        // Help that came is remembered for a while.
+        let last = board.all.iter().filter(|r| r.company == i as u32 && r.state == RequestState::Delivered).filter_map(|r| r.closed).max();
+        let relief = last.map_or(0.0, |t| 1.0 - ramp((tick.0 - t) as f32, 0.0, ticks(tuning.relief_seconds) as f32));
+        s.morale = (1.0 - 0.8 * losses - 0.8 * lying - 0.2 * s.shock - if s.ammo < 0.15 { 0.2 } else { 0.0 }
+            + tuning.relief_morale * relief)
+            .clamp(0.0, 1.0);
         c.now = s;
     }
 }

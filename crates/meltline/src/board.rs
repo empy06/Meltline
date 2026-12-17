@@ -104,6 +104,8 @@ fn keys(
     mut view: ResMut<View>,
     mut time: ResMut<Time<Virtual>>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
+    mut ship: Option<ResMut<crate::flight::Ship>>,
+    look: Option<Res<crate::cockpit::Look>>,
 ) {
     if input.just_pressed(KeyCode::Tab) {
         view.side = 1 - view.side;
@@ -134,10 +136,24 @@ fn keys(
     view.selected = ids.get(moved).copied();
 
     let Some(r) = view.selected.map(|id| &board.all[id as usize]) else { return };
-    if input.just_pressed(KeyCode::Enter) {
+    if input.just_pressed(KeyCode::KeyB) {
         log.push(tick.0, Command::Dispatch { request: r.id });
     }
-    if input.just_pressed(KeyCode::KeyG) {
+    if input.just_pressed(KeyCode::Enter)
+        && let Some(ship) = &mut ship
+        && r.faction == crate::flight::SIDE
+    {
+        let dropped = ship.task.take();
+        if let Some(request) = dropped {
+            log.push(tick.0, Command::Claim { request, taken: false });
+        }
+        // Enter on your own task puts it back.
+        if dropped != Some(r.id) && r.state == RequestState::Open {
+            log.push(tick.0, Command::Claim { request: r.id, taken: true });
+            ship.task = Some(r.id);
+        }
+    }
+    if input.just_pressed(KeyCode::KeyG) && look.is_none_or(|l| !l.flying) {
         let p = r.report.at;
         let back = if r.faction == 0 { -1.0 } else { 1.0 };
         let ground = Vec3::new(p.x, terrain.height(p), p.y);
@@ -195,7 +211,9 @@ fn refresh(
                     let c = &hq.companies[r.company as usize];
                     let unit = format!("{} Co {} Bn", (b'A' + c.letter) as char, hq.battalions[c.battalion as usize].number);
                     let flying = r.state == RequestState::Assigned;
-                    let status = if flying { "pilot on the way".into() } else { format!("waiting {}", clock(tick.0 - r.on_board.unwrap_or(tick.0))) };
+                    let status = if r.by_player {
+                        "YOURS".into()
+                    } else if flying { "pilot on the way".into() } else { format!("waiting {}", clock(tick.0 - r.on_board.unwrap_or(tick.0))) };
                     let urgency = match r.report.urgency {
                         u if u > 0.75 => "URGENT",
                         u if u > 0.45 => "soon",
@@ -222,7 +240,7 @@ fn refresh(
             },
             Line::News(i) => news.get(i).cloned().unwrap_or((String::new(), DIM)),
             Line::Help => (
-                "Up/Down choose   Enter send a pilot   G go there\nF pilots answer on their own   Tab other side   T speed   P pause".into(),
+                "Up/Down choose   Enter take it yourself   B send an AI pilot\nF AI pilots answer on their own   Tab other side   T speed   P pause".into(),
                 DIM,
             ),
         };
@@ -315,7 +333,7 @@ mod tests {
         press(&mut world, KeyCode::KeyG);
         let at = world.resource::<RequestBoard>().all[ids[1] as usize].report.at;
         assert!(world.get::<Transform>(camera).unwrap().translation.xz().distance(at) < 200.0);
-        press(&mut world, KeyCode::Enter);
+        press(&mut world, KeyCode::KeyB);
         press(&mut world, KeyCode::KeyF);
         press(&mut world, KeyCode::KeyT);
         press(&mut world, KeyCode::KeyP);
