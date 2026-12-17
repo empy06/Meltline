@@ -1,0 +1,130 @@
+//! The Bevy game crate. For M1 it is the stress test: it runs `meltline_sim` inside `FixedUpdate` and draws the close tier.
+//!
+//! `meltline [--infantry N] [--vehicles N] [--seed N] [--attrition] [--auto-infantry] [--size WxH] [--vsync]
+//!           [--bench SECONDS] [--warmup SECONDS] [--out FILE.csv] [--shots DIR]`
+
+mod battlefield;
+mod bench;
+mod infantry;
+
+use bevy::{
+    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
+    diagnostic::FrameTimeDiagnosticsPlugin,
+    prelude::*,
+    render::diagnostic::RenderDiagnosticsPlugin,
+    window::{PresentMode, WindowResolution},
+};
+use infantry::InfantryPath;
+use meltline_sim::{Command, CommandLog, SimConfig, SimTick, TICK_HZ, Tick, TickTimings, setup, tuning::Tuning};
+
+const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
+
+#[derive(Resource, Clone)]
+pub struct Options {
+    pub infantry_path: InfantryPath,
+    /// Seconds to record, if benchmarking.
+    pub bench: Option<f32>,
+    pub warmup: f32,
+    pub out: String,
+    pub shots: Option<String>,
+}
+
+fn arg<T: std::str::FromStr>(name: &str) -> Option<T> {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok())
+}
+
+fn flag(name: &str) -> bool {
+    std::env::args().any(|a| a == name)
+}
+
+fn main() {
+    let options = Options {
+        infantry_path: if flag("--auto-infantry") { InfantryPath::Auto } else { InfantryPath::Custom },
+        bench: arg("--bench"),
+        warmup: arg("--warmup").unwrap_or(30.0),
+        out: arg("--out").unwrap_or_else(|| "bench.csv".into()),
+        shots: arg("--shots"),
+    };
+    let config = SimConfig {
+        seed: arg("--seed").unwrap_or(1),
+        infantry: arg("--infantry").unwrap_or(5000),
+        vehicles: arg("--vehicles").unwrap_or(300),
+        reinforce: !flag("--attrition"),
+    };
+    let tuning: Tuning = match std::fs::read_to_string(format!("{ASSETS}/tuning.ron")) {
+        Ok(text) => ron::from_str(&text).expect("assets/tuning.ron is not valid"),
+        Err(_) => Tuning::default(),
+    };
+    let size: String = arg("--size").unwrap_or_else(|| "1920x1080".into());
+    let (w, h) = size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1920, 1080));
+
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(AssetPlugin { file_path: ASSETS.into(), ..default() })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Meltline M1 stress test".into(),
+                    resolution: WindowResolution::new(w, h).with_scale_factor_override(1.0),
+                    present_mode: if options.bench.is_some() && !flag("--vsync") {
+                        PresentMode::AutoNoVsync
+                    } else {
+                        PresentMode::AutoVsync
+                    },
+                    decorations: options.bench.is_none(),
+                    position: if options.bench.is_some() { WindowPosition::At(IVec2::ZERO) } else { default() },
+                    ..default()
+                }),
+                ..default()
+            }),
+    )
+    .add_plugins((FrameTimeDiagnosticsPlugin::default(), RenderDiagnosticsPlugin))
+    // Keep running at full speed when the window is not focused.
+    .insert_resource(bevy::winit::WinitSettings::continuous())
+    .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
+    .insert_resource(options.clone());
+
+    // The sim lives in the game's own World: nothing is copied between a sim and a renderer.
+    setup(app.world_mut(), config, tuning);
+
+    app.add_plugins((battlefield::BattlefieldPlugin, infantry::InfantryPlugin))
+        .add_systems(FixedUpdate, (send_focus, run_sim).chain());
+    if options.bench.is_some() {
+        app.add_plugins(bench::BenchPlugin);
+    } else {
+        app.add_plugins(FreeCameraPlugin).add_systems(PostStartup, free_camera).add_systems(Update, hud);
+    }
+    app.run();
+}
+
+pub fn run_sim(world: &mut World) {
+    world.run_schedule(SimTick);
+}
+
+/// Once a second, tells the sim where the player is looking from.
+fn send_focus(tick: Res<Tick>, mut log: ResMut<CommandLog>, camera: Single<&Transform, With<Camera3d>>) {
+    if tick.0.is_multiple_of(20) {
+        log.push(tick.0, Command::SetFocus(Vec2::new(camera.translation.x, camera.translation.z).round()));
+    }
+}
+
+#[derive(Component)]
+struct Hud;
+
+fn free_camera(mut commands: Commands, camera: Single<Entity, With<Camera3d>>) {
+    commands.entity(*camera).insert(FreeCamera { walk_speed: 40.0, run_speed: 250.0, ..default() });
+    commands.spawn((Text::default(), Hud, Node { position_type: PositionType::Absolute, left: px(12), top: px(8), ..default() }));
+}
+
+fn hud(
+    mut text: Single<&mut Text, With<Hud>>,
+    diagnostics: Res<bevy::diagnostic::DiagnosticsStore>,
+    timings: Res<TickTimings>,
+    units: Query<&meltline_sim::units::UnitState>,
+) {
+    let fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
+    let alive = units.iter().filter(|s| **s != meltline_sim::units::UnitState::Dead).count();
+    let tick = timings.micros.iter().sum::<f32>() / 1000.0;
+    text.0 = format!("{fps:.0} fps   sim tick {tick:.1} ms   {alive} units alive\nWASD + E/Q to fly, Shift to go faster, hold left mouse to look");
+}

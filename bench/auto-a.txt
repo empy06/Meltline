@@ -1,0 +1,23 @@
+--- Auto SimConfig { seed: 1, infantry: 5300, vehicles: 320, reinforce: true }
+window Ok((2560, 1440, AutoNoVsync)), adapter Some("AMD Radeon RX 9070 XT (Vulkan)")
+all             10830 frames  avg  180.5 fps  mean   5.54  p50   5.40  p95   7.47  p99   8.47  p99.9   9.45  max  12.08 ms  over 16.67 ms: 0 (0.00%)
+ground level     3755 frames  avg  187.8 fps  mean   5.32  p50   5.19  p95   7.19  p99   8.09  p99.9   8.84  max   9.38 ms  over 16.67 ms: 0 (0.00%)
+landing height   3664 frames  avg  183.2 fps  mean   5.46  p50   5.34  p95   7.36  p99   8.21  p99.9   9.01  max  12.08 ms  over 16.67 ms: 0 (0.00%)
+whole battle     3411 frames  avg  170.5 fps  mean   5.87  p50   5.74  p95   7.78  p99   8.95  p99.9   9.91  max  11.27 ms  over 16.67 ms: 0 (0.00%)
+frames w/ tick   1200 frames  avg  135.0 fps  mean   7.41  p50   7.31  p95   8.80  p99   9.36  p99.9  10.10  max  11.12 ms  over 16.67 ms: 0 (0.00%)
+frames w/o       9630 frames  avg  188.4 fps  mean   5.31  p50   5.30  p95   6.56  p99   7.22  p99.9   7.90  max  12.08 ms  over 16.67 ms: 0 (0.00%)
+sim tick       p50 1.93  p99 2.82  max 3.27 ms
+gpu render/auxiliary_views/elapsed_gpu                       0.004 ms
+gpu render/bin_unpacking/elapsed_gpu                         0.014 ms
+gpu render/clustering/elapsed_gpu                            0.048 ms
+gpu render/early_mesh_preprocessing/elapsed_gpu              0.017 ms
+gpu render/main_opaque_pass_3d/elapsed_gpu                   0.348 ms
+gpu render/main_transparent_pass_3d/elapsed_gpu              0.010 ms
+gpu render/per_view_shadow_pass/elapsed_gpu                  0.013 ms
+gpu render/uniform_allocation/elapsed_gpu                    0.022 ms
+gpu render/upscaling/elapsed_gpu                             0.032 ms
+gpu passes total 0.51 ms
+alive infantry avg 5081 min 5023, alive vehicles avg 315 min 307, with a target avg 3222, rounds in the air avg 3086
+states (idle moving engaging suppressed retreating routed dead): Some([845, 2204, 2013, 367, 0, 0, 191])
+rounds fired 481907, pool starved 0
+other programs' CPU use: avg 36%, peak 40%. Windows GPU engine busy: 18%

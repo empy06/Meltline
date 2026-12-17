@@ -1,0 +1,18 @@
+[package]
+name = "meltline"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Fast dev links: cargo run -p meltline --features dev
+dev = ["bevy/dynamic_linking"]
+# Live profiling with the Tracy GUI
+tracy = ["bevy/trace_tracy"]
+# Writes trace-*.json, no extra tools needed
+chrome = ["bevy/trace_chrome"]
+
+[dependencies]
+bevy.workspace = true
+meltline_sim.workspace = true
+ron.workspace = true

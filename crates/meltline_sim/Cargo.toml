@@ -1,0 +1,16 @@
+[package]
+name = "meltline_sim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bevy_ecs.workspace = true
+# Must match the glam that bevy_math 0.20 uses, so vectors pass through unconverted.
+glam = { version = "0.33.12", features = ["serde"] }
+rand.workspace = true
+rand_chacha.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+bevy_tasks.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "meltline_headless"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+meltline_sim.workspace = true
+bevy_ecs.workspace = true
+bevy_tasks.workspace = true
+ron.workspace = true

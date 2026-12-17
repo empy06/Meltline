@@ -1,0 +1,5 @@
+target/
+trace-*.json
+bench/*.err
+bench/*.csv
+!bench/vsync*.csv

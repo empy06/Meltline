@@ -1,0 +1,49 @@
+# Project Meltline
+
+Prototype workspace. Rust, Bevy 0.20.1 (pinned until the next milestone boundary).
+
+| Crate | What it is |
+| --- | --- |
+| `crates/meltline_sim` | The war: units, squads, flow fields, projectiles. Depends on `bevy_ecs`, not on the engine |
+| `crates/meltline_headless` | Runs the sim without a window, for timing and tests |
+| `crates/meltline` | The Bevy game. For M1, the stress test with a free camera |
+
+## Run it
+
+```powershell
+cargo run --release -p meltline
+```
+
+WASD to move, E/Q up and down, Shift to go faster, hold the left mouse button to look around.
+
+```powershell
+cargo run --release -p meltline_headless
+```
+
+```powershell
+cargo test --release -p meltline_sim
+```
+
+`--infantry N --vehicles N --seed N` work on both programs. `--attrition` turns reinforcements off, so the battle burns out.
+Combat numbers are in `assets/tuning.ron`.
+
+## Measure it
+
+`tools/bench.ps1` flies a fixed camera path at several unit counts and writes per-frame CSVs to `bench/`.
+Close other heavy programs first. To see where a frame goes, build with `--features chrome` (writes `trace-*.json`
+for ui.perfetto.dev) or `--features tracy` (needs the Tracy GUI).
+
+## How the sim stays deterministic
+
+Each tick starts by copying unit state into dense arrays. Parallel systems read those arrays and write only their own
+unit, and anything that touches shared totals runs serially in a fixed order. Random numbers come from a ChaCha stream
+keyed by seed, tick and unit id. The outside world only acts through `CommandLog`. The result is the same on any number
+of threads. Rendering uses separate view entities, so drawing the war cannot change it.
+
+## Sprites
+
+`assets/sprites/soldier.png` is a placeholder rendered from boxes:
+
+```powershell
+blender --background --factory-startup --python tools/render_soldier.py -- assets/sprites/soldier.png
+```

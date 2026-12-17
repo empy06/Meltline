@@ -1,0 +1,23 @@
+--- Custom SimConfig { seed: 1, infantry: 21200, vehicles: 1280, reinforce: true }
+window Ok((2560, 1440, AutoNoVsync)), adapter Some("AMD Radeon RX 9070 XT (Vulkan)")
+all              9538 frames  avg  159.0 fps  mean   6.29  p50   5.30  p95  12.90  p99  14.97  p99.9  30.68  max  75.15 ms  over 16.67 ms: 43 (0.45%)
+ground level     3146 frames  avg  157.3 fps  mean   6.36  p50   5.24  p95  13.24  p99  15.92  p99.9  31.98  max  59.06 ms  over 16.67 ms: 25 (0.79%)
+landing height   3162 frames  avg  158.1 fps  mean   6.33  p50   5.34  p95  13.53  p99  15.05  p99.9  17.35  max  75.15 ms  over 16.67 ms: 7 (0.22%)
+whole battle     3230 frames  avg  161.4 fps  mean   6.19  p50   5.32  p95  11.96  p99  13.30  p99.9  30.46  max  72.07 ms  over 16.67 ms: 11 (0.34%)
+frames w/ tick   1200 frames  avg   76.5 fps  mean  13.08  p50  12.54  p95  15.71  p99  27.10  p99.9  59.06  max  75.15 ms  over 16.67 ms: 37 (3.08%)
+frames w/o       8338 frames  avg  188.2 fps  mean   5.31  p50   5.20  p95   6.52  p99   7.65  p99.9  14.51  max  39.42 ms  over 16.67 ms: 6 (0.07%)
+sim tick       p50 7.29  p99 11.45  max 18.21 ms
+gpu render/auxiliary_views/elapsed_gpu                       0.003 ms
+gpu render/bin_unpacking/elapsed_gpu                         0.011 ms
+gpu render/clustering/elapsed_gpu                            0.039 ms
+gpu render/early_mesh_preprocessing/elapsed_gpu              0.012 ms
+gpu render/main_opaque_pass_3d/elapsed_gpu                   0.289 ms
+gpu render/main_transparent_pass_3d/elapsed_gpu              0.012 ms
+gpu render/per_view_shadow_pass/elapsed_gpu                  0.010 ms
+gpu render/uniform_allocation/elapsed_gpu                    0.018 ms
+gpu render/upscaling/elapsed_gpu                             0.025 ms
+gpu passes total 0.42 ms
+alive infantry avg 20196 min 20004, alive vehicles avg 1258 min 1243, with a target avg 7778, rounds in the air avg 7647
+states (idle moving engaging suppressed retreating routed dead): Some([3149, 10847, 4311, 3237, 12, 3, 921])
+rounds fired 1205079, pool starved 0
+other programs' CPU use: avg 39%, peak 51%. Windows GPU engine busy: 14%
