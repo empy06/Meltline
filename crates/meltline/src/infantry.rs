@@ -171,7 +171,7 @@ fn setup(
 fn pose(state: UnitState, vitals: &Vitals, speed: f32, id: u32, seconds: f32) -> u32 {
     match state {
         UnitState::Dead => 7,
-        UnitState::Suppressed => 6,
+        UnitState::Suppressed | UnitState::Wounded => 6,
         _ if speed > 0.6 => 1 + ((seconds * 7.0) as u32 + id) % 4,
         UnitState::Engaging => 5,
         // Idle troops under some fire take a firing stance.
@@ -193,7 +193,10 @@ fn write_soldiers(
     buffer.clear();
     // Units iterate in id order, so element `i` of the buffer is soldier `i`.
     buffer.extend(units.iter().filter(|u| !u.1.is_vehicle()).map(|(id, _, faction, state, vitals, m)| {
-        let p = m.prev.lerp(m.pos, blend);
+        let mut p = m.prev.lerp(m.pos, blend);
+        if *state == UnitState::Evacuated {
+            p.y = -1000.0;
+        }
         let f = m.prev_facing.lerp(m.facing, blend);
         let yaw = (-f.y).atan2(f.x).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
         let facing = (yaw * 256.0) as u32 & 255;

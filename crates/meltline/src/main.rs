@@ -1,10 +1,13 @@
-//! The Bevy game crate. For M1 it is the stress test: it runs `meltline_sim` inside `FixedUpdate` and draws the close tier.
+//! The Bevy game crate. It runs `meltline_sim` inside `FixedUpdate`, draws the close tier and shows the request board.
 //!
-//! `meltline [--infantry N] [--vehicles N] [--seed N] [--attrition] [--auto-infantry] [--size WxH] [--vsync]
-//!           [--bench SECONDS] [--warmup SECONDS] [--out FILE.csv] [--shots DIR]`
+//! `meltline [--infantry N] [--vehicles N] [--seed N] [--stress] [--auto-infantry] [--size WxH] [--vsync]
+//!           [--bench SECONDS] [--warmup SECONDS] [--out FILE.csv] [--shots DIR] [--skip MINUTES] [--shot FILE.png]`
+//!
+//! `--skip` plays the first minutes of the battle before the window opens. `--shot` saves one picture and quits.
 
 mod battlefield;
 mod bench;
+mod board;
 mod infantry;
 
 use bevy::{
@@ -50,7 +53,7 @@ fn main() {
         seed: arg("--seed").unwrap_or(1),
         infantry: arg("--infantry").unwrap_or(5000),
         vehicles: arg("--vehicles").unwrap_or(300),
-        reinforce: !flag("--attrition"),
+        stress: flag("--stress"),
     };
     let tuning: Tuning = match std::fs::read_to_string(format!("{ASSETS}/tuning.ron")) {
         Ok(text) => ron::from_str(&text).expect("assets/tuning.ron is not valid"),
@@ -65,7 +68,7 @@ fn main() {
             .set(AssetPlugin { file_path: ASSETS.into(), ..default() })
             .set(WindowPlugin {
                 primary_window: Some(Window {
-                    title: "Meltline M1 stress test".into(),
+                    title: "Project Meltline".into(),
                     resolution: WindowResolution::new(w, h).with_scale_factor_override(1.0),
                     present_mode: if options.bench.is_some() && !flag("--vsync") {
                         PresentMode::AutoNoVsync
@@ -86,14 +89,23 @@ fn main() {
     .insert_resource(options.clone());
 
     // The sim lives in the game's own World: nothing is copied between a sim and a renderer.
+    let stress = config.stress;
     setup(app.world_mut(), config, tuning);
+    let skip: f32 = arg("--skip").unwrap_or(0.0);
+    bevy::tasks::ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+    for _ in 0..(skip * 60.0 * TICK_HZ as f32) as u32 {
+        run_sim(app.world_mut());
+    }
 
     app.add_plugins((battlefield::BattlefieldPlugin, infantry::InfantryPlugin))
         .add_systems(FixedUpdate, (send_focus, run_sim).chain());
     if options.bench.is_some() {
         app.add_plugins(bench::BenchPlugin);
     } else {
-        app.add_plugins(FreeCameraPlugin).add_systems(PostStartup, free_camera).add_systems(Update, hud);
+        app.add_plugins(FreeCameraPlugin).add_systems(PostStartup, free_camera).add_systems(Update, (hud, shoot_once));
+        if !stress {
+            app.add_plugins(board::BoardPlugin);
+        }
     }
     app.run();
 }
@@ -124,7 +136,21 @@ fn hud(
     units: Query<&meltline_sim::units::UnitState>,
 ) {
     let fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
-    let alive = units.iter().filter(|s| **s != meltline_sim::units::UnitState::Dead).count();
+    let alive = units.iter().filter(|s| !s.is_down()).count();
     let tick = timings.micros.iter().sum::<f32>() / 1000.0;
-    text.0 = format!("{fps:.0} fps   sim tick {tick:.1} ms   {alive} units alive\nWASD + E/Q to fly, Shift to go faster, hold left mouse to look");
+    text.0 = format!("{fps:.0} fps   sim tick {tick:.1} ms   {alive} units fit to fight\nWASD + E/Q to fly, Shift to go faster, hold left mouse to look");
+}
+
+/// `--shot FILE.png`: waits for everything to load, saves the window and quits.
+fn shoot_once(mut commands: Commands, mut frames: Local<u32>, mut exit: MessageWriter<AppExit>) {
+    let Some(path) = arg::<String>("--shot") else { return };
+    *frames += 1;
+    if *frames == 180 {
+        commands
+            .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+            .observe(bevy::render::view::screenshot::save_to_disk(path));
+    }
+    if *frames == 300 {
+        exit.write(AppExit::Success);
+    }
 }

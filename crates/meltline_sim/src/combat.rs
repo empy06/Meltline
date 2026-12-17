@@ -3,7 +3,7 @@
 use bevy_ecs::prelude::*;
 use glam::{Vec2, Vec3};
 
-use crate::{Battle, TICK_DT, terrain::Terrain, tuning::Tuning};
+use crate::{Battle, SimConfig, TICK_DT, Tick, rng::UnitRng, terrain::Terrain, tuning::Tuning};
 
 pub const GRAVITY: f32 = 9.81;
 pub const POOL: usize = 16_384;
@@ -161,6 +161,8 @@ pub fn fly(battle: Res<Battle>, terrain: Res<Terrain>, mut rounds: Query<&mut Pr
 /// Turns hits into damage and suppression, and returns spent rounds to the pool.
 /// Serial and in pool order, so the totals are the same on every run.
 pub fn resolve(
+    tick: Res<Tick>,
+    config: Res<SimConfig>,
     tuning: Res<Tuning>,
     mut battle: ResMut<Battle>,
     mut pool: ResMut<ProjectilePool>,
@@ -185,7 +187,10 @@ pub fn resolve(
             let i = i as usize;
             battle.damage[i] += match (p.kind, battle.kind[i].is_vehicle()) {
                 (ShotKind::Bullet, true) => 1.0,
-                (ShotKind::Bullet, false) => tuning.rifle_damage,
+                (ShotKind::Bullet, false) => {
+                    let mut rng = UnitRng::new(config.seed ^ 0xC0_7E4, tick.0, slot as u32);
+                    if rng.unit() < battle.cover[i] { 0.0 } else { tuning.rifle_damage }
+                }
                 (ShotKind::Shell, _) => tuning.shell_damage * 2.0,
             };
             battle.shock[i] += 0.25;
@@ -195,7 +200,8 @@ pub fn resolve(
             let r = tuning.shell_radius;
             let scare = r * 3.0;
             let c = Vec2::new(hit.at.x, hit.at.z);
-            let (kind, damage, shock) = (&battle.kind, &mut battle.damage, &mut battle.shock);
+            let (kind, cover, damage, shock) =
+                (&battle.kind, &battle.cover, &mut battle.damage, &mut battle.shock);
             battle.near.for_each_in_box(c - scare, c + scare, |e| {
                 let d = e.pos.distance(c);
                 let i = e.id as usize;
@@ -203,7 +209,7 @@ pub fn resolve(
                     shock[i] += 0.5 * (1.0 - d / scare);
                 }
                 if d < r && !kind[i].is_vehicle() {
-                    damage[i] += tuning.shell_damage * (1.0 - d / r);
+                    damage[i] += tuning.shell_damage * (1.0 - d / r) * (1.0 - cover[i] * 0.8);
                 }
             });
         }

@@ -187,7 +187,7 @@ fn report(world: &mut World, recorder: &Recorder, options: &Options) {
         avg(|c| c.alive_infantry), low(|c| c.alive_infantry), avg(|c| c.alive_vehicles), low(|c| c.alive_vehicles),
         avg(|c| c.with_target), avg(|c| c.live_rounds)
     );
-    println!("states (idle moving engaging suppressed retreating routed dead): {:?}", c.last().map(|c| c.states));
+    println!("states (idle moving engaging suppressed retreating routed wounded evacuated dead): {:?}", c.last().map(|c| c.states));
     println!("rounds fired {}, pool starved {}", pool.fired, pool.starved);
 
     let mut csv = String::from("seconds,frame_ms,ticks,sim_ms,gpu_ms\n");

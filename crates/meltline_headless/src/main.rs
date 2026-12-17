@@ -1,7 +1,8 @@
 //! Runs the war without a window:
-//! `meltline_headless [--infantry N] [--vehicles N] [--ticks N] [--warmup N] [--seed N] [--threads N] [--attrition] [--quiet]`
+//! `meltline_headless [--infantry N] [--vehicles N] [--ticks N] [--warmup N] [--seed N] [--threads N] [--stress] [--quiet]`
 
 mod debug;
+mod report;
 
 use std::time::Instant;
 
@@ -39,7 +40,7 @@ fn main() {
         seed: arg("--seed", 1),
         infantry: arg("--infantry", 5000),
         vehicles: arg("--vehicles", 300),
-        reinforce: !flag("--attrition"),
+        stress: flag("--stress"),
     };
     let tuning = match std::fs::read_to_string("assets/tuning.ron") {
         Ok(text) => ron::from_str(&text).expect("assets/tuning.ron is not valid"),
@@ -50,6 +51,12 @@ fn main() {
     setup(&mut world, config.clone(), tuning);
     println!("setup {:.0} ms, {config:?}, {threads} threads", start.elapsed().as_secs_f32() * 1e3);
 
+    if let Some(minutes) = std::env::args().skip_while(|a| a != "--war").nth(1).and_then(|m| m.parse().ok()) {
+        let support = arg("--support", "none".to_string());
+        report::play(&mut world, minutes, &support, flag("--log"));
+        println!("world hash {:016x}", world_hash(&mut world));
+        return;
+    }
     let (warmup, ticks) = (arg("--warmup", 600u32), arg("--ticks", 1200u32));
     let mut totals = Vec::new();
     let mut phases = vec![Vec::new(); PHASES.len()];

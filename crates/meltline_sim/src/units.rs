@@ -6,7 +6,7 @@ use glam::{Vec2, Vec3};
 use crate::{
     Battle, Focus, SimConfig, TICK_DT, Tick,
     combat::{GRAVITY, Outbox, Shot, ShotKind},
-    flow::{CENTRE, FlowFields},
+    flow::{CENTRE, FlowCache, FlowFields},
     rng::UnitRng,
     squads::{SquadBoard, SquadOrder},
     terrain::{MAP_HALF, Terrain},
@@ -59,16 +59,30 @@ pub enum UnitState {
     Suppressed,
     Retreating,
     Routed,
+    /// Down and out of the fight. Dies if nobody comes.
+    Wounded,
+    /// Lifted out alive. Back on duty some day, but not in this battle.
+    Evacuated,
     Dead,
 }
 
-pub const UNIT_STATES: [UnitState; 7] = [
+impl UnitState {
+    /// Not able to move or fight.
+    #[inline]
+    pub fn is_down(self) -> bool {
+        matches!(self, UnitState::Wounded | UnitState::Evacuated | UnitState::Dead)
+    }
+}
+
+pub const UNIT_STATES: [UnitState; 9] = [
     UnitState::Idle,
     UnitState::Moving,
     UnitState::Engaging,
     UnitState::Suppressed,
     UnitState::Retreating,
     UnitState::Routed,
+    UnitState::Wounded,
+    UnitState::Evacuated,
     UnitState::Dead,
 ];
 
@@ -106,6 +120,8 @@ pub struct Weapon {
     pub target: u32,
     pub cooldown: f32,
     pub burst_left: u8,
+    /// Share of a full load, 0 to 1.
+    pub ammo: f32,
 }
 
 fn reach(kind: UnitKind, t: &Tuning) -> f32 {
@@ -137,7 +153,7 @@ pub fn think(
     )>,
 ) {
     units.par_iter_mut().for_each(|(id, kind, faction, member, motion, mut state, mut vitals, mut weapon)| {
-        if *state == UnitState::Dead {
+        if state.is_down() {
             return;
         }
         let ground = Vec2::new(motion.pos.x, motion.pos.z);
@@ -159,7 +175,7 @@ pub fn think(
             _ if s > 0.7 && !kind.is_vehicle() => UnitState::Suppressed,
             _ if squad.order == SquadOrder::FallBack => UnitState::Retreating,
             _ if squad.moves(member.slot) => UnitState::Moving,
-            _ if weapon.target != NO_TARGET => UnitState::Engaging,
+            _ if weapon.target != NO_TARGET && weapon.ammo > 0.0 => UnitState::Engaging,
             _ => UnitState::Idle,
         };
         if next != *state {
@@ -229,13 +245,14 @@ pub fn steer(
     battle: Res<Battle>,
     terrain: Res<Terrain>,
     flow: Res<FlowFields>,
+    orders: Res<FlowCache>,
     squads: Res<SquadBoard>,
     mut units: Query<(&UnitId, &UnitKind, &Faction, &Membership, &UnitState, &Weapon, &mut Motion)>,
 ) {
     units.par_iter_mut().for_each(|(id, kind, faction, member, state, weapon, mut m)| {
         m.prev = m.pos;
         m.prev_facing = m.facing;
-        if *state == UnitState::Dead {
+        if state.is_down() {
             m.vel = Vec2::ZERO;
             return;
         }
@@ -250,7 +267,22 @@ pub fn steer(
         };
 
         let mut want = Vec2::ZERO;
-        if let Some(column) = column {
+        if let Some(goal) = squad.goal.filter(|_| matches!(*state, UnitState::Moving | UnitState::Retreating)) {
+            // Under a company order: follow its field to the area, then walk to the assigned spot.
+            let field = orders.get(if vehicle { goal.vehicle_field } else { goal.infantry_field });
+            let offset = squad.offset + slot_offset(member.slot as u32, vehicle);
+            let to_spot = field.goal + offset - here;
+            let distance = to_spot.length();
+            want = if distance < 60.0 {
+                if distance < 2.0 { Vec2::ZERO } else { to_spot / distance.max(6.0) }
+            } else {
+                let v = field.sample(here - squad.offset);
+                let v = if v.length_squared() < 0.04 { field.sample(here) } else { v };
+                let to_slot = squad.centroid + slot_offset(member.slot as u32, vehicle) - here;
+                if to_slot.length_squared() < 100.0 * 100.0 { v + to_slot.clamp_length_max(12.0) / 12.0 * 0.5 } else { v }
+            }
+            .clamp_length_max(1.0);
+        } else if let Some(column) = column {
             let field = flow.get(column, squad.lane, vehicle);
             // Sampling at a shifted point spreads squads that share a lane instead of stacking them.
             let shift = Vec2::new(0.0, squad.lateral);
@@ -333,7 +365,9 @@ pub fn shoot(
         weapon.cooldown -= TICK_DT;
         if weapon.target == NO_TARGET
             || !battle.alive[weapon.target as usize]
-            || matches!(state, UnitState::Dead | UnitState::Routed | UnitState::Retreating)
+            || weapon.ammo <= 0.0
+            || state.is_down()
+            || matches!(state, UnitState::Routed | UnitState::Retreating)
         {
             weapon.burst_left = 0;
             return;
@@ -343,14 +377,19 @@ pub fn shoot(
         }
         let mut rng = UnitRng::new(config.seed, tick.0, id.0);
         if weapon.burst_left == 0 {
-            let (reload, rounds) = match kind {
-                UnitKind::Rifleman => (tuning.rifle_reload, 3),
-                UnitKind::Launcher => (tuning.launcher_reload, 1),
-                UnitKind::Tank => (tuning.cannon_reload, 1),
-                UnitKind::Carrier => (tuning.rifle_reload, 6),
+            let (reload, rounds, bursts) = match kind {
+                UnitKind::Rifleman => (tuning.rifle_reload, 3, tuning.rifle_bursts),
+                UnitKind::Launcher => (tuning.launcher_reload, 1, tuning.launcher_shells),
+                UnitKind::Tank => (tuning.cannon_reload, 1, tuning.cannon_shells),
+                UnitKind::Carrier => (tuning.rifle_reload, 6, tuning.carrier_bursts),
             };
             let pinned = if *state == UnitState::Suppressed { 3.0 } else { 1.0 };
-            weapon.cooldown = reload * pinned * rng.range(0.7, 1.3);
+            // Running low, troops make each burst count.
+            let frugal = if weapon.ammo < 0.25 { 1.8 } else { 1.0 };
+            weapon.cooldown = reload * pinned * frugal * rng.range(0.7, 1.3);
+            if !config.stress {
+                weapon.ammo = (weapon.ammo - 1.0 / bursts).max(0.0);
+            }
             weapon.burst_left = rounds;
         }
         weapon.burst_left -= 1;
@@ -382,6 +421,7 @@ pub fn shoot(
 /// Applies the tick's damage and suppression, and replaces casualties when reinforcement is on.
 #[allow(clippy::type_complexity)]
 pub fn wound(
+    tick: Res<Tick>,
     config: Res<SimConfig>,
     tuning: Res<Tuning>,
     battle: Res<Battle>,
@@ -401,8 +441,17 @@ pub fn wound(
     units.par_iter_mut().for_each(|(id, kind, faction, member, mut state, mut vitals, mut motion, mut weapon)| {
         let i = id.0 as usize;
         vitals.state_ticks += 1;
-        if *state == UnitState::Dead {
-            if config.reinforce && vitals.state_ticks as f32 * TICK_DT > tuning.respawn_seconds {
+        if state.is_down() {
+            if *state == UnitState::Wounded {
+                // How long a casualty lasts varies from person to person, and is fixed by who they are.
+                let toughness = 0.6 + 0.8 * ((id.0.wrapping_mul(0x9E37_79B1) >> 16) & 255) as f32 / 255.0;
+                if vitals.state_ticks as f32 * TICK_DT > tuning.wounded_seconds * toughness {
+                    *state = UnitState::Dead;
+                    vitals.state_ticks = 0;
+                }
+            } else if config.stress
+                && vitals.state_ticks as f32 * TICK_DT > tuning.respawn_seconds
+            {
                 let squad = &squads.0[member.squad as usize];
                 let back = if faction.0 == 0 { -1.0 } else { 1.0 };
                 let edge = Vec2::splat(MAP_HALF - 40.0);
@@ -413,6 +462,7 @@ pub fn wound(
                 motion.pos = Vec3::new(at.x, terrain.height(at), at.y);
                 motion.prev = motion.pos;
                 *state = UnitState::Moving;
+                weapon.ammo = 1.0;
                 *vitals = Vitals { health: kind.max_health(), suppression: 0.0, state_ticks: 0 };
                 weapon.target = NO_TARGET;
             }
@@ -421,7 +471,10 @@ pub fn wound(
         vitals.suppression = (vitals.suppression * 0.97 + battle.shock[i]).min(1.0);
         vitals.health -= battle.damage[i];
         if vitals.health <= 0.0 {
-            *state = UnitState::Dead;
+            let survives = !config.stress
+                && !kind.is_vehicle()
+                && UnitRng::new(config.seed ^ 0xB10_0D, tick.0, id.0).unit() < tuning.wounded_share;
+            *state = if survives { UnitState::Wounded } else { UnitState::Dead };
             vitals.state_ticks = 0;
             weapon.target = NO_TARGET;
         }

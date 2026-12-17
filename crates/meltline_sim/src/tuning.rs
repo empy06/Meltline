@@ -29,30 +29,88 @@ pub struct Tuning {
     /// Seconds before a casualty is replaced, and how far behind the squad, when reinforcement is on.
     pub respawn_seconds: f32,
     pub respawn_distance: f32,
+
+    /// A full load: bursts for rifles and carriers, shells for launchers and tanks.
+    pub rifle_bursts: f32,
+    pub launcher_shells: f32,
+    pub cannon_shells: f32,
+    pub carrier_bursts: f32,
+    /// Chance that cover stops a round that would have hit: on the move, dug in, and pinned flat.
+    pub cover_moving: f32,
+    pub cover_still: f32,
+    pub cover_prone: f32,
+    /// Share of infantry casualties who are wounded, not killed, and how long they last without help.
+    pub wounded_share: f32,
+    pub wounded_seconds: f32,
+
+    /// A company asks for ammunition below this share of a full load, and for MEDEVAC from this many wounded.
+    pub resupply_below: f32,
+    pub medevac_from: u32,
+    pub soldiers_per_pallet: f32,
+    pub withdraw_distance: f32,
+
+    /// Seconds each hop takes, shortest and longest. Up: company to battalion, battalion to the board.
+    pub battalion_delay: (f32, f32),
+    pub board_delay: (f32, f32),
+    /// Down: battalion to company, company to squads.
+    pub company_delay: (f32, f32),
+    pub squad_delay: (f32, f32),
+
+    /// AI support pilots on each side, until the player has a vehicle.
+    pub pilots: u32,
+    pub flight_seconds: (f32, f32),
+    pub turnaround_seconds: f32,
+    pub pallets_per_flight: u32,
+    pub seats_per_flight: u32,
+    /// How close troops must be to a drop or a landing to use it.
+    pub pickup_radius: f32,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
         Self {
-            infantry_speed: 4.0,
+            infantry_speed: 5.0,
             vehicle_speed: 9.0,
-            rifle_range: 300.0,
-            launcher_range: 350.0,
+            rifle_range: 400.0,
+            launcher_range: 400.0,
             cannon_range: 600.0,
-            rifle_spread: 0.016,
-            cannon_spread: 0.008,
+            rifle_spread: 0.045,
+            cannon_spread: 0.012,
             rifle_damage: 45.0,
             shell_damage: 130.0,
-            shell_radius: 7.0,
-            near_miss_shock: 0.07,
+            shell_radius: 6.0,
+            near_miss_shock: 0.04,
             rifle_reload: 1.6,
             launcher_reload: 12.0,
-            cannon_reload: 5.0,
+            cannon_reload: 6.0,
             focus_radius: 700.0,
             near_period: 4,
             far_period: 8,
-            respawn_seconds: 10.0,
-            respawn_distance: 180.0,
+            respawn_seconds: 5.0,
+            respawn_distance: 80.0,
+            rifle_bursts: 220.0,
+            launcher_shells: 18.0,
+            cannon_shells: 60.0,
+            carrier_bursts: 260.0,
+            cover_moving: 0.55,
+            cover_still: 0.9,
+            cover_prone: 0.95,
+            wounded_share: 0.65,
+            wounded_seconds: 600.0,
+            resupply_below: 0.45,
+            medevac_from: 5,
+            soldiers_per_pallet: 20.0,
+            withdraw_distance: 320.0,
+            battalion_delay: (20.0, 50.0),
+            board_delay: (30.0, 80.0),
+            company_delay: (15.0, 40.0),
+            squad_delay: (3.0, 8.0),
+            pilots: 10,
+            flight_seconds: (60.0, 140.0),
+            turnaround_seconds: 80.0,
+            pallets_per_flight: 5,
+            seats_per_flight: 14,
+            pickup_radius: 170.0,
         }
     }
 }

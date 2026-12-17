@@ -6,6 +6,8 @@
 pub mod combat;
 pub mod flow;
 pub mod grid;
+pub mod hq;
+pub mod requests;
 pub mod rng;
 pub mod squads;
 pub mod terrain;
@@ -18,8 +20,10 @@ use bevy_ecs::{prelude::*, schedule::ScheduleLabel};
 use glam::{Vec2, Vec3};
 
 use combat::{Bursts, Outbox, POOL, Projectile, ProjectilePool};
-use flow::{CENTRE, FlowFields};
+use flow::{CENTRE, FlowCache, FlowFields};
 use grid::{Grid, GridEntry};
+use hq::{Hq, Mailbox, SQUADS_PER_COMPANY, WarLog};
+use requests::{AutoSupport, Delivery, Logistics, RequestBoard};
 use squads::{Squad, SquadBoard, SquadBrief, SquadOrder, SquadState, lane_for};
 use terrain::Terrain;
 use tuning::Tuning;
@@ -37,13 +41,13 @@ pub struct SimConfig {
     pub seed: u64,
     pub infantry: u32,
     pub vehicles: u32,
-    /// Replace casualties so the unit count stays near the target for the whole measurement.
-    pub reinforce: bool,
+    /// The M1 stress test: no commanders, endless ammunition, and casualties are replaced to hold the count steady.
+    pub stress: bool,
 }
 
 impl Default for SimConfig {
     fn default() -> Self {
-        Self { seed: 1, infantry: 5000, vehicles: 300, reinforce: true }
+        Self { seed: 1, infantry: 5000, vehicles: 300, stress: false }
     }
 }
 
@@ -58,6 +62,14 @@ pub struct Focus(pub Vec2);
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
     SetFocus(Vec2),
+    /// Sends an AI pilot to answer a request.
+    Dispatch { request: u32 },
+    /// Lets AI pilots answer a side's requests on their own, most urgent first.
+    AutoSupport { faction: u8, on: bool },
+    /// "6 pallets delivered at this grid."
+    DropSupplies { faction: u8, at: Vec2, pallets: u32, request: Option<u32> },
+    /// "4 wounded lifted." Takes whoever is near enough, up to the number of seats.
+    LiftWounded { faction: u8, at: Vec2, seats: u32, request: Option<u32> },
 }
 
 /// Commands stamped with the tick they apply on. Replaying the log with the same seed replays the war.
@@ -83,6 +95,11 @@ pub struct Battle {
     pub faction: Vec<u8>,
     pub target: Vec<u32>,
     pub suppression: Vec<f32>,
+    pub wounded: Vec<bool>,
+    pub evacuated: Vec<bool>,
+    pub ammo: Vec<f32>,
+    /// Chance that cover stops a round.
+    pub cover: Vec<f32>,
     pub damage: Vec<f32>,
     pub shock: Vec<f32>,
     /// Everyone alive, small cells: separation and projectile hits.
@@ -96,9 +113,14 @@ impl Battle {
     pub fn enemies_of(&self, f: Faction) -> &Grid {
         &self.by_faction[1 - f.0 as usize]
     }
+
+    #[inline]
+    pub fn side(&self, faction: u8) -> &Grid {
+        &self.by_faction[faction as usize]
+    }
 }
 
-pub const PHASES: [&str; 8] = ["snapshot", "squads", "think", "steer", "shoot", "fly", "resolve", "wound"];
+pub const PHASES: [&str; 9] = ["snapshot", "command", "squads", "think", "steer", "shoot", "fly", "resolve", "wound"];
 
 /// Wall-clock microseconds spent in each phase of the last tick. Never read by the simulation.
 #[derive(Resource)]
@@ -121,24 +143,60 @@ fn lap(mut t: ResMut<TickTimings>) {
     t.next += 1;
 }
 
-fn apply_commands(tick: Res<Tick>, mut log: ResMut<CommandLog>, mut focus: ResMut<Focus>) {
+#[allow(clippy::too_many_arguments)]
+fn apply_commands(
+    tick: Res<Tick>,
+    config: Res<SimConfig>,
+    tuning: Res<Tuning>,
+    mut log: ResMut<CommandLog>,
+    mut focus: ResMut<Focus>,
+    mut auto: ResMut<AutoSupport>,
+    mut board: ResMut<RequestBoard>,
+    mut mail: ResMut<Mailbox>,
+    mut logistics: ResMut<Logistics>,
+) {
     while let Some(&(at, command)) = log.entries.get(log.next) {
         if at > tick.0 {
             break;
         }
         match command {
             Command::SetFocus(p) => focus.0 = p,
+            Command::Dispatch { request } => {
+                board.dispatch(request, tick.0, &config, &tuning, &mut mail);
+            }
+            Command::AutoSupport { faction, on } => auto.0[faction as usize & 1] = on,
+            Command::DropSupplies { faction, at, pallets, request } => {
+                logistics.incoming.push(Delivery::Supplies { faction, at, pallets, request });
+            }
+            Command::LiftWounded { faction, at, seats, request } => {
+                logistics.incoming.push(Delivery::Seats { faction, at, seats, request });
+            }
         }
         log.next += 1;
     }
 }
 
-fn snapshot(mut battle: ResMut<Battle>, units: Query<(&UnitId, &Motion, &UnitState, &Vitals, &Weapon)>) {
+fn snapshot(
+    config: Res<SimConfig>,
+    tuning: Res<Tuning>,
+    mut battle: ResMut<Battle>,
+    units: Query<(&UnitId, &Motion, &UnitState, &Vitals, &Weapon)>,
+) {
     let b = &mut *battle;
     for (id, motion, state, vitals, weapon) in &units {
         let i = id.0 as usize;
         b.pos[i] = motion.pos;
-        b.alive[i] = *state != UnitState::Dead;
+        b.alive[i] = !state.is_down();
+        b.wounded[i] = *state == UnitState::Wounded;
+        b.evacuated[i] = *state == UnitState::Evacuated;
+        b.ammo[i] = weapon.ammo;
+        b.cover[i] = match *state {
+            _ if config.stress => 0.0,
+            UnitState::Suppressed => tuning.cover_prone,
+            // Five seconds in one place is enough to find something to get behind.
+            UnitState::Idle | UnitState::Engaging if vitals.state_ticks > 100 => tuning.cover_still,
+            _ => tuning.cover_moving,
+        };
         b.target[i] = weapon.target;
         b.suppression[i] = vitals.suppression;
     }
@@ -163,10 +221,15 @@ const PLATOON_SIZE: u32 = 5;
 pub fn setup(world: &mut World, config: SimConfig, tuning: Tuning) {
     let terrain = Terrain::canyon(config.seed);
     let flow = FlowFields::build(&terrain);
+    let mut orders = FlowCache::new(&terrain);
 
     let infantry_squads = config.infantry.div_ceil(SQUAD_SIZE);
     let platoons = config.vehicles.div_ceil(PLATOON_SIZE);
     let total = (config.infantry + config.vehicles) as usize;
+    let squads_per_side = infantry_squads.div_ceil(2);
+    let mut hq = if config.stress { Hq::default() } else { hq::form_up(&mut orders, squads_per_side) };
+    let companies_per_side = hq.companies.len() as u32 / 2;
+    let platoons_per_side = platoons.div_ceil(2);
 
     let mut battle = Battle {
         pos: vec![Vec3::ZERO; total],
@@ -175,6 +238,10 @@ pub fn setup(world: &mut World, config: SimConfig, tuning: Tuning) {
         faction: Vec::with_capacity(total),
         target: vec![NO_TARGET; total],
         suppression: vec![0.0; total],
+        wounded: vec![false; total],
+        evacuated: vec![false; total],
+        ammo: vec![1.0; total],
+        cover: vec![0.0; total],
         damage: vec![0.0; total],
         shock: vec![0.0; total],
         near: Grid::new(16.0),
@@ -198,7 +265,22 @@ pub fn setup(world: &mut World, config: SimConfig, tuning: Tuning) {
         let (lane, lateral) = lane_for(k, count.div_ceil(2));
         let side = if faction == 0 { -1.0 } else { 1.0 };
         let depth = if vehicle { 280.0 } else { 190.0 } + (k % 3) as f32 * 35.0;
-        let centroid = Vec2::new(side * depth, flow.get(CENTRE, lane, vehicle).goal.y + lateral);
+        let mut centroid = Vec2::new(side * depth, flow.get(CENTRE, lane, vehicle).goal.y + lateral);
+        let (mut company, mut offset) = (None, Vec2::ZERO);
+        if !config.stress {
+            let (nth, place) = if vehicle {
+                let nth = k * companies_per_side / platoons_per_side;
+                (nth, k - (nth * platoons_per_side).div_ceil(companies_per_side))
+            } else {
+                (k / SQUADS_PER_COMPANY, k % SQUADS_PER_COMPANY)
+            };
+            let c = faction as u32 * companies_per_side + nth;
+            let order = hq.companies[c as usize].standing;
+            offset = hq::formation(place, vehicle, side);
+            centroid = orders.get(order.infantry_field).goal + offset;
+            hq.companies[c as usize].members.extend(next_id..next_id + size);
+            company = Some(c);
+        }
         let first = next_id;
         for slot in 0..size {
             let kind = match (vehicle, slot) {
@@ -219,16 +301,24 @@ pub fn setup(world: &mut World, config: SimConfig, tuning: Tuning) {
                 Motion { pos, prev: pos, vel: Vec2::ZERO, facing, prev_facing: facing },
                 UnitState::Idle,
                 Vitals { health: kind.max_health(), suppression: 0.0, state_ticks: 0 },
-                Weapon { target: NO_TARGET, cooldown: rng.range(0.0, 3.0), burst_left: 0 },
+                Weapon { target: NO_TARGET, cooldown: rng.range(0.0, 3.0), burst_left: 0, ammo: 1.0 },
                 Outbox::default(),
             ));
             battle.kind.push(kind);
             battle.faction.push(faction);
             next_id += 1;
         }
-        board.0.push(SquadBrief { order: SquadOrder::Advance, centroid, strength: 1.0, lane, lateral });
+        board.0.push(SquadBrief {
+            order: SquadOrder::Hold,
+            centroid,
+            strength: 1.0,
+            lane,
+            lateral,
+            goal: company.map(|c| hq.companies[c as usize].standing),
+            offset,
+        });
         squads.push((
-            Squad { id: s, first, size, lane, lateral, state_ticks: 0, centroid, strength: 1.0 },
+            Squad { id: s, first, size, lane, lateral, company, offset, state_ticks: 0, centroid, strength: 1.0 },
             SquadState::Advance,
         ));
     }
@@ -238,6 +328,13 @@ pub fn setup(world: &mut World, config: SimConfig, tuning: Tuning) {
     world.insert_resource(ProjectilePool { slots, free: (0..POOL as u32).rev().collect(), starved: 0, fired: 0 });
     world.insert_resource(terrain);
     world.insert_resource(flow);
+    world.insert_resource(orders);
+    world.insert_resource(hq);
+    world.init_resource::<Mailbox>();
+    world.init_resource::<WarLog>();
+    world.init_resource::<RequestBoard>();
+    world.init_resource::<Logistics>();
+    world.init_resource::<AutoSupport>();
     world.insert_resource(battle);
     world.insert_resource(board);
     world.insert_resource(config);
@@ -253,6 +350,16 @@ pub fn setup(world: &mut World, config: SimConfig, tuning: Tuning) {
     schedule.add_systems(
         (
             (apply_commands, begin, snapshot, lap).chain(),
+            (
+                hq::deliver,
+                requests::supply,
+                hq::assess,
+                hq::company_command,
+                hq::battalion_command,
+                requests::manage,
+                lap,
+            )
+                .chain(),
             (squads::command, lap).chain(),
             (units::think, lap).chain(),
             (units::steer, lap).chain(),
@@ -269,7 +376,7 @@ pub fn setup(world: &mut World, config: SimConfig, tuning: Tuning) {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Census {
     /// Indexed like [`UNIT_STATES`].
-    pub states: [u32; 7],
+    pub states: [u32; 9],
     pub alive_infantry: u32,
     pub alive_vehicles: u32,
     pub with_target: u32,
@@ -280,7 +387,7 @@ pub fn census(world: &mut World) -> Census {
     let mut c = Census::default();
     for (state, kind, weapon) in world.query::<(&UnitState, &UnitKind, &Weapon)>().iter(world) {
         c.states[*state as usize] += 1;
-        if *state != UnitState::Dead {
+        if !state.is_down() {
             if kind.is_vehicle() {
                 c.alive_vehicles += 1;
             } else {
@@ -298,7 +405,7 @@ pub fn world_hash(world: &mut World) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let mut eat = |v: u32| h = (h ^ v as u64).wrapping_mul(0x100_0000_01b3);
     for (m, s, v, w) in world.query::<(&Motion, &UnitState, &Vitals, &Weapon)>().iter(world) {
-        for f in [m.pos.x, m.pos.y, m.pos.z, m.vel.x, m.vel.y, v.health, v.suppression, w.cooldown] {
+        for f in [m.pos.x, m.pos.y, m.pos.z, m.vel.x, m.vel.y, v.health, v.suppression, w.cooldown, w.ammo] {
             eat(f.to_bits());
         }
         eat(*s as u32);
@@ -308,6 +415,10 @@ pub fn world_hash(world: &mut World) -> u64 {
         for f in p.pos.to_array() {
             eat(f.to_bits());
         }
+    }
+    for r in &world.resource::<RequestBoard>().all {
+        eat(r.state as u32);
+        eat(r.written);
     }
     h
 }

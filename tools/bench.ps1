@@ -3,8 +3,8 @@
 param([string]$Out = "bench", [int]$Seconds = 60, [int]$Warmup = 40, [string]$Only = "*")
 Set-Location (Split-Path $PSScriptRoot)
 New-Item -ItemType Directory -Force $Out | Out-Null
-$x1 = "--infantry 5300 --vehicles 320 --size 2560x1440"
-$x4 = "--infantry 21200 --vehicles 1280 --size 2560x1440"
+$x1 = "--stress --infantry 5300 --vehicles 320 --size 2560x1440"
+$x4 = "--stress --infantry 21200 --vehicles 1280 --size 2560x1440"
 $runs = [ordered]@{
     "gate-a"  = $x1
     "auto-a"  = "$x1 --auto-infantry"
@@ -12,7 +12,7 @@ $runs = [ordered]@{
     "auto-b"  = "$x1 --auto-infantry"
     "gate-c"  = $x1
     "vsync"   = "$x1 --vsync"
-    "x2"      = "--infantry 10600 --vehicles 640 --size 2560x1440"
+    "x2"      = "--stress --infantry 10600 --vehicles 640 --size 2560x1440"
     "x4"      = $x4
     "x4-auto" = "$x4 --auto-infantry"
 }

@@ -4,9 +4,9 @@ Prototype workspace. Rust, Bevy 0.20.1 (pinned until the next milestone boundary
 
 | Crate | What it is |
 | --- | --- |
-| `crates/meltline_sim` | The war: units, squads, flow fields, projectiles. Depends on `bevy_ecs`, not on the engine |
+| `crates/meltline_sim` | The war: units, squads, commanders, support requests, flow fields, projectiles. Depends on `bevy_ecs`, not on the engine |
 | `crates/meltline_headless` | Runs the sim without a window, for timing and tests |
-| `crates/meltline` | The Bevy game. For M1, the stress test with a free camera |
+| `crates/meltline` | The Bevy game: the battle from a free camera, with the request board |
 
 ## Run it
 
@@ -14,7 +14,10 @@ Prototype workspace. Rust, Bevy 0.20.1 (pinned until the next milestone boundary
 cargo run --release -p meltline
 ```
 
-WASD to move, E/Q up and down, Shift to go faster, hold the left mouse button to look around.
+Or double-click `Play Meltline.bat`, which starts five minutes into the battle.
+
+WASD to move, E/Q up and down, Shift to go faster, hold the left mouse button to look around. The request board lists its own
+keys. `--skip 5` plays the first five minutes before the window opens, which is when requests start to pile up.
 
 ```powershell
 cargo run --release -p meltline_headless
@@ -24,8 +27,16 @@ cargo run --release -p meltline_headless
 cargo test --release -p meltline_sim
 ```
 
-`--infantry N --vehicles N --seed N` work on both programs. `--attrition` turns reinforcements off, so the battle burns out.
+`--infantry N --vehicles N --seed N` work on both programs. `--stress` runs the M1 stress test instead: no
+commanders, endless ammunition, and casualties are replaced.
 Combat numbers are in `assets/tuning.ron`.
+
+```powershell
+cargo run --release -p meltline_headless -- --war 30 --support blue --log
+```
+
+plays thirty minutes with no player and prints what the commanders did and asked for. `--support none|red|blue|both` chooses
+whose requests AI pilots answer.
 
 ## Measure it
 
