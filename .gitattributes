@@ -1,3 +1,4 @@
 * text=auto eol=lf
 *.png binary
 *.bat text eol=crlf
+docs/playtest/*.txt text eol=crlf
