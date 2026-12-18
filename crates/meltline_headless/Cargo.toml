@@ -9,3 +9,4 @@ meltline_sim.workspace = true
 bevy_ecs.workspace = true
 bevy_tasks.workspace = true
 ron.workspace = true
+glam = { version = "0.33.12", features = ["serde"] }

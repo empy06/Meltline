@@ -29,11 +29,18 @@ wounded. `--skip 5` plays the first five minutes before the window opens, which 
 | Up / Down, Enter | Choose a request, take it or put it back |
 | B, F | Send an AI pilot to the chosen request, let AI pilots answer on their own |
 | 1, 2, 3, V | At base: supply, mixed or MEDEVAC load, full or half tank |
+| H | Everything you have changed so far. Pauses the game |
 | C | Free camera and back |
 | T, P | Speed up time, pause |
 
 A gamepad works too: left stick to fly, triggers for up and down, right stick to look, right bumper for the gun, A to drop a
-pod, B for decoys.
+pod, B for decoys, Start for the summary.
+
+A short note appears after each trip home. Every summary, and the whole game when you quit, is also written to a text file in `sorties/`.
+
+## Hand it to someone
+
+`tools/package.ps1` builds `dist/Project Meltline test.zip`, with instructions and questions for playtesters.
 
 ```powershell
 cargo run --release -p meltline_headless
@@ -74,3 +81,13 @@ of threads. Rendering uses separate view entities, so drawing the war cannot cha
 ```powershell
 blender --background --factory-startup --python tools/render_soldier.py -- assets/sprites/soldier.png
 ```
+
+## Judge a change to the battle
+
+One battle varies a lot by luck, so never compare two single runs.
+
+```powershell
+cargo run --release -p meltline_headless -- --luck 5 --seed 1 --war 20
+```
+
+shows how much. The ignored test `one_pilot_on_several_seeds` compares battles with and without a pilot (about 15 minutes).

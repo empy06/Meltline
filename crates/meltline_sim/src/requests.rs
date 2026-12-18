@@ -85,8 +85,19 @@ impl Request {
     }
 }
 
+/// An AI pilot's trip. Nothing in the sim depends on where the aircraft is, so this is only for showing it.
+#[derive(Clone, Copy, Debug)]
+pub struct Flight {
+    pub faction: u8,
+    pub kind: RequestKind,
+    pub to: Vec2,
+    pub left: u32,
+    pub arrives: u32,
+}
+
 #[derive(Resource, Default)]
 pub struct RequestBoard {
+    pub flights: Vec<Flight>,
     /// Indexed by request id.
     pub all: Vec<Request>,
     /// Flights that landed this tick.
@@ -192,13 +203,14 @@ impl RequestBoard {
     /// Sends an AI pilot. Returns false if the request is not open or no pilot is free.
     pub fn dispatch(&mut self, id: u32, tick: u32, config: &SimConfig, tuning: &Tuning, mail: &mut Mailbox) -> bool {
         let Some(r) = self.all.get(id as usize).filter(|r| r.state == RequestState::Open) else { return false };
-        let side = r.faction as usize;
+        let (side, kind, to) = (r.faction as usize, r.kind, r.report.at);
         if self.free_pilots(r.faction, tick, tuning.pilots) == 0 {
             return false;
         }
         self.busy[side].retain(|&t| t > tick);
         let flight = hop(config.seed, tick, id ^ 0x1000_0000, tuning.flight_seconds);
         self.busy[side].push(tick + flight + ticks(tuning.turnaround_seconds));
+        self.flights.push(Flight { faction: side as u8, kind, to, left: tick, arrives: tick + flight });
         self.all[id as usize].state = RequestState::Assigned;
         mail.send(tick + flight, Message::FlightArrives { id });
         true
@@ -241,6 +253,8 @@ pub fn manage(
             log.0.push((tick.0, event));
         }
     }
+    let home = ticks(tuning.turnaround_seconds);
+    board.flights.retain(|f| f.arrives + home > tick.0);
     for side in 0..2u8 {
         if !auto.0[side as usize] {
             continue;
@@ -373,8 +387,9 @@ pub fn supply(
         }
     }
     caches.retain(|c| {
-        let old = tick.0 - c.dropped > ticks(120.0);
-        if c.used > 0.0 || old {
+        let (since, gone) = (tick.0 - c.dropped, c.loads <= 0.01);
+        // Leave time for the rest of the pods before calling the job done.
+        if c.used > 0.0 && (since > ticks(25.0) || gone) || since > ticks(120.0) {
             settle(c.request, (c.used / tuning.soldiers_per_pallet).ceil() as u32);
         }
         // Unused pallets are written off after ten minutes.

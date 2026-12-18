@@ -1,7 +1,7 @@
 //! The Bevy game crate. It runs `meltline_sim` inside `FixedUpdate`, draws the close tier and shows the request board.
 //!
 //! `meltline [--infantry N] [--vehicles N] [--seed N] [--stress] [--auto-infantry] [--size WxH] [--vsync]
-//!           [--bench SECONDS] [--warmup SECONDS] [--out FILE.csv] [--shots DIR] [--skip MINUTES] [--shot FILE.png] [--frames N] [--autopilot]`
+//!           [--bench SECONDS] [--warmup SECONDS] [--out FILE.csv] [--shots DIR] [--skip MINUTES] [--shot FILE.png] [--frames N] [--autopilot] [--debrief]`
 //!
 //! `--skip` plays the first minutes of the battle before the window opens. `--shot` saves one picture and quits.
 
@@ -9,8 +9,11 @@ mod battlefield;
 mod bench;
 mod board;
 mod cockpit;
+mod debrief;
 mod flight;
+mod helped;
 mod infantry;
+mod wing;
 
 use bevy::{
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
@@ -22,7 +25,13 @@ use bevy::{
 use infantry::InfantryPath;
 use meltline_sim::{Command, CommandLog, SimConfig, SimTick, TICK_HZ, Tick, TickTimings, setup, tuning::Tuning};
 
-const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
+const SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// The folder the game runs from: the one holding the program if it was handed out with its assets, else the workspace.
+pub fn home() -> std::path::PathBuf {
+    let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
+    beside.filter(|p| p.join("assets").is_dir()).unwrap_or_else(|| SOURCE.into())
+}
 
 #[derive(Resource, Clone)]
 pub struct Options {
@@ -57,17 +66,27 @@ fn main() {
         vehicles: arg("--vehicles").unwrap_or(300),
         stress: flag("--stress"),
     };
-    let tuning: Tuning = match std::fs::read_to_string(format!("{ASSETS}/tuning.ron")) {
+    let assets = home().join("assets");
+    if !assets.is_dir() {
+        println!("The assets folder is missing. Extract everything from the zip file into a normal folder, then start the game from there.");
+        println!("Press Enter to close.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+        return;
+    }
+    let tuning: Tuning = match std::fs::read_to_string(assets.join("tuning.ron")) {
         Ok(text) => ron::from_str(&text).expect("assets/tuning.ron is not valid"),
         Err(_) => Tuning::default(),
     };
+    // A handed-out copy starts where the requests begin to pile up, and fills whatever screen it finds.
+    let handed_out = home() != std::path::Path::new(SOURCE);
+    let maximize = handed_out && arg::<String>("--size").is_none();
     let size: String = arg("--size").unwrap_or_else(|| "1920x1080".into());
     let (w, h) = size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1920, 1080));
 
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
-            .set(AssetPlugin { file_path: ASSETS.into(), ..default() })
+            .set(AssetPlugin { file_path: assets.to_string_lossy().into(), ..default() })
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Project Meltline".into(),
@@ -93,7 +112,16 @@ fn main() {
     // The sim lives in the game's own World: nothing is copied between a sim and a renderer.
     let stress = config.stress;
     setup(app.world_mut(), config, tuning);
-    let skip: f32 = arg("--skip").unwrap_or(0.0);
+    if !stress {
+        // AI pilots work for both sides from the start.
+        for faction in 0..2 {
+            app.world_mut().resource_mut::<CommandLog>().push(0, Command::AutoSupport { faction, on: true });
+        }
+    }
+    let skip: f32 = arg("--skip").unwrap_or(if handed_out { 5.0 } else { 0.0 });
+    if skip > 0.0 {
+        println!("Playing the first {skip} minutes of the battle. The game opens in about ten seconds.");
+    }
     bevy::tasks::ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
     for _ in 0..(skip * 60.0 * TICK_HZ as f32) as u32 {
         run_sim(app.world_mut());
@@ -106,8 +134,12 @@ fn main() {
     } else {
         app.add_plugins(FreeCameraPlugin).add_systems(PostStartup, free_camera).add_systems(Update, (hud, shoot_once));
         if !stress {
-            app.add_plugins((board::BoardPlugin, cockpit::CockpitPlugin { autopilot: flag("--autopilot") }));
+            app.add_plugins((board::BoardPlugin, cockpit::CockpitPlugin { autopilot: flag("--autopilot") }, wing::WingPlugin));
+            app.add_plugins(debrief::DebriefPlugin { auto_end: flag("--debrief") });
         }
+    }
+    if maximize {
+        app.add_systems(Startup, |mut window: Single<&mut Window>| window.set_maximized(true));
     }
     app.run();
 }

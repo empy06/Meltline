@@ -1,0 +1,47 @@
+PROJECT MELTLINE - EARLY TEST VERSION
+
+You fly a support dropship for Blue. The battle goes on without you. Companies on the ground ask for
+ammunition, or for someone to collect their wounded, and you choose who to help.
+
+Everything is plain blocks and there is no sound yet. That is expected.
+
+START
+1. Extract the whole zip file into a normal folder first. The game does not work from inside the zip.
+2. Open the folder and double-click meltline.exe.
+   Windows may warn that it does not know the program. If you trust the person who sent it to you,
+   choose "More info", then "Run anyway". If you are not sure, ask them first.
+3. A black window appears, and the game opens after about ten seconds.
+
+YOUR FIRST TRIP
+1. Click once in the game so the mouse can look around. Esc lets the mouse go again.
+2. The list at the top right shows who needs help. Pick one with the Up and Down keys and press Enter.
+3. On the pad, choose what to carry: 1 for ammunition, 2 for some of both, 3 for stretchers.
+4. Hold Space to lift off, and fly to the marker.
+   Wounded: land near the marker and stay down while they are carried in.
+   Ammunition: fly low and slow, and press R to drop a pod.
+5. Fly back to BASE and land on the pad to unload, refuel and repair.
+6. Each time you land at base, a short note says what that trip did. Take another request and go again.
+   Play for 10 to 20 minutes. Press H at any time to see everything you have changed so far.
+
+KEYS
+W and S          forward and back
+A and D          turn
+Q and E          slide sideways
+Space, left Ctrl up and down
+Mouse            look around
+Left mouse       door gun
+R                drop an ammunition pod
+X                decoys, when a missile is coming
+Up, Down, Enter  choose a request, take it or put it back
+1 2 3, V         at base: what to carry, full or half tank
+H                everything you have changed so far (pauses the game)
+P                pause
+Alt+F4           quit
+
+A gamepad works too: left stick flies, right stick looks, triggers go up and down, A drops a pod,
+B releases decoys, right bumper fires, Start shows what you have changed.
+
+AFTERWARDS
+Please fill in Questions.txt and send it back, together with the "sorties" folder that appears next to the game.
+That folder holds plain text files with what happened on your flights, such as how long you flew and how many
+wounded you brought home. It has nothing about you or your computer in it, and the game sends nothing by itself.

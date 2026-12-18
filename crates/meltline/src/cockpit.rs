@@ -16,7 +16,11 @@ use meltline_sim::{
     terrain::Terrain,
 };
 
-use crate::flight::{self, BEARERS, Controls, LOADOUTS, PAD_RADIUS, Phase, SIDE, Ship, TANK, TOP_SPEED};
+use crate::{
+    debrief::Sortie,
+    flight::{self, BEARERS, Controls, LOADOUTS, PAD_RADIUS, Phase, SIDE, Ship, TANK, TOP_SPEED},
+    helped::{self, Helped},
+};
 
 /// Where the pilot is looking.
 #[derive(Resource)]
@@ -51,6 +55,30 @@ enum Dial {
     Home,
 }
 
+type Part = (Mesh3d, MeshMaterial3d<StandardMaterial>, Transform);
+
+/// The greybox dropship, shared by the player and the AI pilots.
+#[derive(Resource)]
+pub struct DropshipModel {
+    hull: Vec<Part>,
+    nacelle: Vec<Part>,
+}
+
+impl DropshipModel {
+    pub fn build(&self, parent: &mut ChildSpawnerCommands) {
+        for part in &self.hull {
+            parent.spawn(part.clone());
+        }
+        for z in [5.0, -5.0] {
+            parent.spawn((Nacelle, Transform::from_xyz(0.4, 1.3, z), Visibility::default())).with_children(|n| {
+                for part in &self.nacelle {
+                    n.spawn(part.clone());
+                }
+            });
+        }
+    }
+}
+
 const PODS_SHOWN: usize = 12;
 
 pub struct CockpitPlugin {
@@ -64,9 +92,10 @@ impl Plugin for CockpitPlugin {
         app.insert_resource(ship)
             .insert_resource(look)
             .init_resource::<Controls>()
+            .init_resource::<Helped>()
             .add_systems(Startup, (spawn_ship, spawn_dials))
             .add_systems(FixedUpdate, flight::step.before(crate::run_sim).after(crate::send_focus))
-            .add_systems(FixedUpdate, flight::settle.after(crate::run_sim))
+            .add_systems(FixedUpdate, (flight::settle, helped::follow).chain().after(crate::run_sim))
             .add_systems(Update, (cursor, read_controls, chase, move_ship, move_pods, dials).chain());
     }
 }
@@ -233,23 +262,23 @@ fn spawn_ship(
         let mesh = meshes.add(Cuboid::new(size[0], size[1], size[2]));
         (Mesh3d(mesh), MeshMaterial3d(material.clone()), Transform::from_translation(Vec3::from(at)))
     };
-    commands.spawn((ShipView, Transform::default(), Visibility::default())).with_children(|p| {
-        p.spawn(part([8.0, 2.4, 2.8], &hull, [0.0, 0.2, 0.0]));
-        p.spawn(part([2.2, 1.6, 2.2], &dark, [4.8, 0.1, 0.0]));
-        p.spawn(part([5.0, 0.8, 0.9], &hull, [-5.6, 0.9, 0.0]));
-        p.spawn(part([1.2, 0.2, 4.6], &hull, [-7.6, 1.2, 0.0]));
-        p.spawn(part([1.0, 1.8, 0.2], &hull, [-7.7, 2.0, 0.0]));
-        p.spawn(part([1.8, 0.3, 9.6], &hull, [0.4, 1.3, 0.0]));
-        for (x, z) in [(2.6, 1.4), (2.6, -1.4), (-2.6, 1.4), (-2.6, -1.4)] {
-            p.spawn(part([0.9, 0.9, 0.35], &dark, [x, -1.4, z]));
-        }
-        for z in [5.0, -5.0] {
-            p.spawn((Nacelle, Transform::from_xyz(0.4, 1.3, z), Visibility::default())).with_children(|n| {
-                n.spawn(part([1.7, 2.6, 1.6], &dark, [0.0, 0.0, 0.0]));
-                n.spawn(part([1.1, 0.3, 1.1], &light, [0.0, -1.4, 0.0]));
-            });
-        }
-    });
+    let mut hulls = vec![
+        part([8.0, 2.4, 2.8], &hull, [0.0, 0.2, 0.0]),
+        part([2.2, 1.6, 2.2], &dark, [4.8, 0.1, 0.0]),
+        part([5.0, 0.8, 0.9], &hull, [-5.6, 0.9, 0.0]),
+        part([1.2, 0.2, 4.6], &hull, [-7.6, 1.2, 0.0]),
+        part([1.0, 1.8, 0.2], &hull, [-7.7, 2.0, 0.0]),
+        part([1.8, 0.3, 9.6], &hull, [0.4, 1.3, 0.0]),
+    ];
+    for (x, z) in [(2.6, 1.4), (2.6, -1.4), (-2.6, 1.4), (-2.6, -1.4)] {
+        hulls.push(part([0.9, 0.9, 0.35], &dark, [x, -1.4, z]));
+    }
+    let model = DropshipModel {
+        hull: hulls,
+        nacelle: vec![part([1.7, 2.6, 1.6], &dark, [0.0, 0.0, 0.0]), part([1.1, 0.3, 1.1], &light, [0.0, -1.4, 0.0])],
+    };
+    commands.spawn((ShipView, Transform::default(), Visibility::default())).with_children(|p| model.build(p));
+    commands.insert_resource(model);
 
     let pad = ship.base;
     for i in 0..10 {
@@ -279,17 +308,17 @@ fn spawn_ship(
     }
 }
 
-fn shown(yes: bool) -> Visibility {
+pub fn shown(yes: bool) -> Visibility {
     if yes { Visibility::Inherited } else { Visibility::Hidden }
 }
 
 fn move_ship(
     fixed: Res<Time<Fixed>>,
     ship: Res<Ship>,
-    view: Single<(&mut Transform, &mut Visibility), (With<ShipView>, Without<Nacelle>)>,
-    mut nacelles: Query<&mut Transform, With<Nacelle>>,
+    view: Single<(Entity, &mut Transform, &mut Visibility), (With<ShipView>, Without<Nacelle>)>,
+    mut nacelles: Query<(&mut Transform, &ChildOf), With<Nacelle>>,
 ) {
-    let (mut transform, mut visible) = view.into_inner();
+    let (me, mut transform, mut visible) = view.into_inner();
     let (a, b, t) = (ship.before, ship.now, fixed.overstep_fraction());
     let mix = |a: f32, b: f32| a + (b - a) * t;
     transform.translation = a.pos.lerp(b.pos, t);
@@ -298,7 +327,7 @@ fn move_ship(
         * Quat::from_rotation_x(mix(a.roll, b.roll));
     visible.set_if_neq(shown(!ship.lost()));
     let along = (ship.vel.dot(ship.forward()) / TOP_SPEED).clamp(-0.3, 1.0);
-    for mut n in &mut nacelles {
+    for (mut n, _) in nacelles.iter_mut().filter(|n| n.1.parent() == me) {
         n.rotation = Quat::from_rotation_z(-along * 1.1);
     }
 }
@@ -354,6 +383,7 @@ fn on_screen(world: Vec3, camera: &Transform, size: Vec2) -> Vec2 {
 fn dials(
     tick: Res<Tick>,
     ship: Res<Ship>,
+    sortie: Res<Sortie>,
     look: Res<Look>,
     air: Res<Aircraft>,
     board: Res<RequestBoard>,
@@ -386,7 +416,7 @@ fn dials(
         };
         let new = match dial {
             _ if !look.flying => String::new(),
-            Dial::Prompt => prompt(&ship, tick.0, task.map(|r| r.kind)),
+            Dial::Prompt => prompt(&ship, tick.0, task.map(|r| r.kind), sortie.can_look()),
             _ if ship.lost() => String::new(),
             Dial::Gauges => gauges(&ship, &terrain),
             Dial::Warning => match missile {
@@ -432,7 +462,7 @@ fn gauges(ship: &Ship, terrain: &Terrain) -> String {
 }
 
 /// What just happened, and what to do next.
-fn prompt(ship: &Ship, tick: u32, task: Option<RequestKind>) -> String {
+fn prompt(ship: &Ship, tick: u32, task: Option<RequestKind>, can_look: bool) -> String {
     let recent = !ship.message.0.is_empty() && ship.message.1 + 7 * TICK_HZ as u32 > tick;
     let news = if recent { format!("{}\n", ship.message.0) } else { String::new() };
     let now = match ship.phase {
@@ -444,12 +474,13 @@ fn prompt(ship: &Ship, tick: u32, task: Option<RequestKind>) -> String {
             format!(
                 "AT BASE. {} load: {} pods, {} stretchers, {} tank\n\
                  1 supply   2 mixed   3 MEDEVAC   V full or half tank\n\
-                 Up/Down and Enter to take a request. Hold Space to lift off.\n\
+                 Up/Down and Enter to take a request. Hold Space to lift off.{}\n\
                  So far: {} pods delivered, {} wounded home, {} dropships lost",
                 l.name,
                 l.pods,
                 l.stretchers,
                 if ship.half_tank { "half" } else { "full" },
+                if can_look { "\nH shows everything you have changed so far." } else { "" },
                 t.pods_landed,
                 t.brought_home,
                 t.ships_lost

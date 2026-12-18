@@ -38,7 +38,7 @@
     board_delay: (30.0, 80.0),
     company_delay: (15.0, 40.0),
     squad_delay: (3.0, 8.0),
-    pilots: 10,
+    pilots: 3,
     flight_seconds: (60.0, 140.0),
     turnaround_seconds: 80.0,
     pallets_per_flight: 5,

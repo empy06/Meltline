@@ -3691,6 +3691,7 @@ version = "0.1.0"
 dependencies = [
  "bevy_ecs",
  "bevy_tasks",
+ "glam",
  "meltline_sim",
  "ron",
 ]

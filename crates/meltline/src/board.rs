@@ -10,8 +10,14 @@ use meltline_sim::{
     units::{Faction, UnitState},
 };
 
+use crate::{
+    flight::{SIDE, Ship},
+    helped::{Helped, describe},
+};
+
 const ROWS: usize = 10;
-const NEWS: usize = 7;
+const NEWS: usize = 5;
+const HELPED: usize = 6;
 const SIDES: [&str; 2] = ["RED", "BLUE"];
 const SPEEDS: [f32; 4] = [1.0, 2.0, 4.0, 8.0];
 
@@ -35,6 +41,7 @@ enum Line {
     Row(usize),
     Detail,
     News(usize),
+    Helped(usize),
     Help,
 }
 
@@ -68,6 +75,7 @@ fn spawn_panel(mut commands: Commands) {
         (0..ROWS).for_each(|i| line(Line::Row(i), 14.0, 0.0));
         line(Line::Detail, 14.0, 8.0);
         (0..NEWS).for_each(|i| line(Line::News(i), 13.0, if i == 0 { 8.0 } else { 0.0 }));
+        (0..=HELPED).for_each(|i| line(Line::Helped(i), 13.0, if i == 0 { 10.0 } else { 0.0 }));
         line(Line::Help, 13.0, 8.0);
     });
 }
@@ -106,7 +114,12 @@ fn keys(
     mut camera: Single<&mut Transform, With<Camera3d>>,
     mut ship: Option<ResMut<crate::flight::Ship>>,
     look: Option<Res<crate::cockpit::Look>>,
+    sortie: Option<Res<crate::debrief::Sortie>>,
 ) {
+    // The debrief has its own keys.
+    if sortie.is_some_and(|s| s.shown.is_some()) {
+        return;
+    }
     if input.just_pressed(KeyCode::Tab) {
         view.side = 1 - view.side;
         view.selected = None;
@@ -172,6 +185,9 @@ fn refresh(
     tuning: Res<Tuning>,
     time: Res<Time<Virtual>>,
     units: Query<(&Faction, &UnitState)>,
+    ship: Res<Ship>,
+    helped: Res<Helped>,
+    logistics: Res<Logistics>,
     mut lines: Query<(&Line, &mut Text, &mut TextColor)>,
 ) {
     let side = view.side;
@@ -239,6 +255,20 @@ fn refresh(
                 }
             },
             Line::News(i) => news.get(i).cloned().unwrap_or((String::new(), DIM)),
+            Line::Helped(_) if side != SIDE => (String::new(), DIM),
+            Line::Helped(0) => {
+                let mine = logistics.boarded;
+                let others = logistics.evacuated[side as usize] - mine;
+                let pods = ship.tally.pods_landed;
+                (format!("TROOPS YOU HELPED   {mine} wounded and {pods} pods. Other pilots: {others} wounded"), PLAIN)
+            }
+            Line::Helped(i) => match helped.list.iter().rev().nth(i - 1) {
+                None => (String::new(), DIM),
+                Some(h) => {
+                    let c = &hq.companies[h.company as usize];
+                    (describe(h, &ship, &hq), if c.spent || c.wiped_out { BAD } else { colour(h.kind) })
+                }
+            },
             Line::Help => (
                 "Up/Down choose   Enter take it yourself   B send an AI pilot\nF AI pilots answer on their own   Tab other side   T speed   P pause".into(),
                 DIM,

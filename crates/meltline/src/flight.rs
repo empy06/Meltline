@@ -114,6 +114,8 @@ pub struct Ship {
     /// The request the player has taken.
     pub task: Option<u32>,
     pub falling: Vec<Pod>,
+    /// Requests the player has answered, once for every pod or rescue.
+    pub answered: Vec<u32>,
     pub tally: Tally,
     /// The last thing that happened, and when.
     pub message: (String, u32),
@@ -129,8 +131,9 @@ fn flat(v: Vec3) -> Vec2 {
 }
 
 /// The flattest ground on the canyon floor well behind the line.
-fn find_base(terrain: &Terrain) -> Vec3 {
-    let centre = Vec2::new(1760.0, canyon_center(1760.0));
+pub fn find_base(terrain: &Terrain, side: u8) -> Vec3 {
+    let x = if side == 0 { -1760.0 } else { 1760.0 };
+    let centre = Vec2::new(x, canyon_center(x));
     let rough = |p: Vec2| {
         (0..12).map(|i| terrain.slope(p + Vec2::from_angle(i as f32 * 0.52) * 22.0)).fold(terrain.slope(p), f32::max)
     };
@@ -143,7 +146,7 @@ fn find_base(terrain: &Terrain) -> Vec3 {
 
 impl Ship {
     pub fn at_base(terrain: &Terrain) -> Self {
-        let base = find_base(terrain);
+        let base = find_base(terrain, SIDE);
         let pose = Pose { pos: base + Vec3::Y * GEAR, yaw: std::f32::consts::PI, pitch: 0.0, roll: 0.0 };
         Self {
             now: pose,
@@ -160,6 +163,7 @@ impl Ship {
             base,
             task: None,
             falling: Vec::new(),
+            answered: Vec::new(),
             tally: Tally::default(),
             message: (String::new(), 0),
             lifted_here: 0,
@@ -210,7 +214,7 @@ impl Ship {
         matches!(self.phase, Phase::Ejected { .. })
     }
 
-    fn say(&mut self, tick: u32, text: impl Into<String>) {
+    pub fn say(&mut self, tick: u32, text: impl Into<String>) {
         self.message = (text.into(), tick);
     }
 
@@ -328,6 +332,7 @@ impl Ship {
                 continue;
             }
             let request = self.request_near(board, RequestKind::Resupply, at, 200.0);
+            self.answered.extend(request);
             log.push(tick, Command::DropSupplies { faction: SIDE, at, pallets: 1, request });
             self.tally.pods_landed += 1;
             self.say(
@@ -360,6 +365,7 @@ impl Ship {
             loadout: self.loadout,
             half_tank: self.half_tank,
             falling: std::mem::take(&mut self.falling),
+            answered: std::mem::take(&mut self.answered),
             tally: self.tally,
             struck_seen: self.struck_seen,
             boarded_seen: self.boarded_seen,
@@ -397,6 +403,7 @@ pub fn step(
     if was_landed && ship.phase == Phase::Flying && ship.lifted_here > 0 {
         let count = std::mem::take(&mut ship.lifted_here);
         if let Some(request) = ship.request_near(&board, RequestKind::Medevac, flat(ship.now.pos), 300.0) {
+            ship.answered.push(request);
             log.push(t, Command::ReportLifted { request, count });
         }
     }
@@ -523,6 +530,8 @@ mod tests {
         let ship = Ship::at_base(world.resource::<Terrain>());
         world.insert_resource(ship);
         world.init_resource::<Controls>();
+        world.init_resource::<crate::helped::Helped>();
+        world.init_resource::<crate::debrief::Sortie>();
         world
     }
 
@@ -531,6 +540,8 @@ mod tests {
         world.run_system_once(step).unwrap();
         world.run_schedule(SimTick);
         world.run_system_once(settle).unwrap();
+        world.run_system_once(crate::helped::follow).unwrap();
+        world.run_system_once(crate::debrief::track).unwrap();
     }
 
     fn fly_to(world: &mut World, goal: Vec2) -> Controls {
@@ -558,6 +569,23 @@ mod tests {
             println!("landed after {:.0} s, fuel {:.0}", ticks as f32 * TICK_DT, ship.fuel);
         }
         assert!(world.resource::<Ship>().on_pad());
+
+        // Landing at base leaves a note about the trip, and the battle goes on.
+        let card = &world.resource::<crate::debrief::Sortie>().card.as_ref().unwrap().1;
+        assert_eq!(card[0].1, "TRIP 1 IS HOME");
+        assert!(card.iter().any(|(_, l)| l.contains("wounded") || l.contains("Nothing")), "{card:?}");
+        // H shows the whole summary, stops the battle and writes it down. H again goes back to flying.
+        let file = crate::debrief::press_h(&mut world);
+        assert!(world.resource::<crate::debrief::Sortie>().shown.is_some());
+        assert!(world.resource::<Time<Virtual>>().is_paused());
+        assert!(std::fs::read_to_string(&file).unwrap().contains("trips: 1\n"));
+        crate::debrief::press_h(&mut world);
+        assert!(world.resource::<crate::debrief::Sortie>().shown.is_none());
+        assert!(!world.resource::<Time<Virtual>>().is_paused());
+        crate::debrief::press_h(&mut world);
+        assert_eq!(world.resource::<crate::debrief::Sortie>().looks, 2, "it can be looked at again");
+        crate::debrief::press_h(&mut world);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -584,12 +612,22 @@ mod tests {
         fell_back: usize,
         line: f32,
         tally: Tally,
+        helped: Vec<String>,
+        debrief: Vec<crate::debrief::Entry>,
+        numbers: String,
         hash: u64,
     }
 
     /// Plays Blue's side of a whole battle the way a player would: take the top request, load for it, go, come back.
-    fn battle(seed: u64, minutes: u32, flying: bool, talk: bool) -> Outcome {
+    fn battle(seed: u64, luck: u32, minutes: u32, flying: bool, talk: bool) -> Outcome {
         let mut world = world(seed, 5000, 300);
+        // Where the player looks should not matter, but it changes who thinks when, and so who gets lucky.
+        let focus = Vec2::new(1700.0 - 500.0 * luck as f32, 70.0 * luck as f32);
+        world.resource_mut::<CommandLog>().push(0, Command::SetFocus(focus));
+        // AI pilots work for both sides, as they do in the game.
+        for faction in 0..2 {
+            world.resource_mut::<CommandLog>().push(0, Command::AutoSupport { faction, on: true });
+        }
         let mut waited = 0;
         let mut hull = 100.0;
         while world.resource::<Tick>().0 < minutes * 1200 {
@@ -654,6 +692,8 @@ mod tests {
             }
             hull = hull.max(ship.hull);
         }
+        let debrief = |facts: crate::debrief::Facts, s: Res<crate::debrief::Sortie>| facts.report(&s).unwrap_or_default();
+        let (debrief, numbers) = world.run_system_once(debrief).unwrap();
         let dead = world
             .query::<(&Faction, &UnitState)>()
             .iter(&world)
@@ -669,17 +709,19 @@ mod tests {
             .count();
         let lines: Vec<f32> = hq.battalions.iter().filter(|b| b.faction == SIDE).map(|b| b.line_x).collect();
         let line = lines.iter().sum::<f32>() / lines.len() as f32;
-        Outcome { dead, fell_back, line, tally: world.resource::<Ship>().tally, hash }
+        let ship = world.resource::<Ship>();
+        let helped = world.resource::<crate::helped::Helped>().list.iter().map(|h| crate::helped::describe(h, ship, hq)).collect();
+        Outcome { dead, fell_back, line, tally: ship.tally, helped, debrief, numbers, hash }
     }
 
     /// Slow. Run by name with `--ignored --nocapture` after changing how the battle or the aircraft works.
     #[test]
     #[ignore]
     fn one_pilot_on_several_seeds() {
-        for seed in 1..=4 {
+        for (seed, luck) in (1..=3).flat_map(|s| (0..4).map(move |l| (s, l))) {
             for flying in [false, true] {
-                let o = battle(seed, 30, flying, false);
-                println!("seed {seed} flying {flying}: {} dead, {} withdrawals, line {:.0}, {:?}", o.dead, o.fell_back, o.line, o.tally);
+                let o = battle(seed, luck, 20, flying, false);
+                println!("seed {seed} luck {luck} flying {flying}: {} dead, {} withdrawals, line {:.0}, {:?}", o.dead, o.fell_back, o.line, o.tally);
             }
         }
     }
@@ -687,13 +729,22 @@ mod tests {
     /// The gate: a sortie plays from start to finish and the battle is different for it.
     #[test]
     fn one_pilot_changes_the_battle() {
-        let alone = battle(1, 20, false, false);
-        let helped = battle(1, 20, true, true);
-        let again = battle(1, 20, true, false);
+        let alone = battle(1, 0, 20, false, false);
+        let helped = battle(1, 0, 20, true, true);
+        let again = battle(1, 0, 20, true, false);
         println!("nobody flying: {} dead, {} withdrawals, line {:.0}", alone.dead, alone.fell_back, alone.line);
         println!("one pilot: {} dead, {} withdrawals, line {:.0}, {:?}", helped.dead, helped.fell_back, helped.line, helped.tally);
+        helped.helped.iter().for_each(|h| println!("    {h}"));
+        helped.debrief.iter().for_each(|(tone, text)| println!("  {tone:?}: {text}"));
+        println!("{}", helped.numbers);
+        // The pilot lifts off at once, so the debrief has to agree with the running totals.
+        assert!(helped.numbers.contains(&format!("wounded brought home: {}\n", helped.tally.brought_home)));
+        assert!(helped.numbers.contains(&format!("pods landed: {}\n", helped.tally.pods_landed)));
+        assert!(helped.debrief.iter().any(|(_, l)| l.contains("wounded lifted out")));
+        assert!(alone.debrief.is_empty());
         assert!(helped.tally.brought_home > 20);
         assert!(helped.dead < alone.dead);
+        assert!(!helped.helped.is_empty());
         assert_eq!(helped.hash, again.hash, "flying the same way gives the same war");
     }
 }

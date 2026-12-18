@@ -44,3 +44,20 @@ These runs were made before enemy fire was softened slightly. Afterwards, 20 min
 - The autopilot lands within 15 m with no damage, in both directions.
 - Flying the same way on the same seed gives the same war.
 - The gamepad and the mouse have not been tried by hand.
+
+## After Allen flew it
+
+Allen liked it, found it easy to fly with the keyboard and the fire intense close in, but could not tell whether the trips helped,
+partly because nobody else seemed to be flying MEDEVAC. Since then:
+
+- The board lists the troops you helped, with their morale or ammunition before and now, and what they are doing. They also report back.
+- Three AI dropships fly for each side from the start, and you can see them. They cannot be shot down yet.
+- Several pods now count towards one resupply request.
+
+In a 20-minute test on seed 1, with AI pilots working for both sides, Blue had 427 dead without the extra pilot and 336 with one, and
+14 company withdrawals against 6. That is one seed.
+
+![Troops you helped](img/m4-troops-you-helped.png)
+
+**Correction, M4:** the 427 against 336 above overstates it, because one battle varies a lot by luck. Over 12 pairs of battles the average is
+44 fewer dead. See `m4-results.md`.

@@ -2,6 +2,7 @@
 //! `meltline_headless [--infantry N] [--vehicles N] [--ticks N] [--warmup N] [--seed N] [--threads N] [--stress] [--quiet]`
 
 mod debug;
+mod luck;
 mod report;
 
 use std::time::Instant;
@@ -46,6 +47,11 @@ fn main() {
         Ok(text) => ron::from_str(&text).expect("assets/tuning.ron is not valid"),
         Err(_) => Tuning::default(),
     };
+    let runs = arg("--luck", 0);
+    if runs > 0 {
+        luck::play(&config, &tuning, arg("--war", 20.0), runs);
+        return;
+    }
     let mut world = World::new();
     let start = Instant::now();
     setup(&mut world, config.clone(), tuning);
